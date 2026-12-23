@@ -1,0 +1,113 @@
+//! The commands and their keys (the same as in zapros where both have
+//! them).
+
+use egui::{Key, KeyboardShortcut, Modifiers};
+
+use crate::actions::Act;
+use crate::t;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    OpenFolder,
+    OpenFile,
+    QuickOpen,
+    Commands,
+    GotoLine,
+    NewTab,
+    Save,
+    SaveAs,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    SidePanel,
+    Files,
+    Search,
+    Find,
+    Replace,
+    Bigger,
+    Smaller,
+    Act(Act),
+}
+
+const C: Modifiers = Modifiers::COMMAND;
+const A: Modifiers = Modifiers::ALT;
+const CS: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+const CA: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
+const AS: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
+const CAS: Modifiers = CA.plus(Modifiers::SHIFT);
+const N: Modifiers = Modifiers::NONE;
+
+type Row = (Cmd, &'static str, &'static str, &'static [(Modifiers, Key)]);
+
+pub const ALL: &[Row] = &[
+    (Cmd::QuickOpen, "Открыть файл проекта", "Open a file of the project", &[(C, Key::P)]),
+    (Cmd::Commands, "Палитра команд", "Command palette", &[(CS, Key::P), (N, Key::F1)]),
+    (Cmd::GotoLine, "Перейти к строке", "Go to line", &[(C, Key::G)]),
+    (Cmd::OpenFolder, "Открыть папку…", "Open a folder…", &[(CS, Key::O)]),
+    (Cmd::OpenFile, "Открыть файл…", "Open a file…", &[(C, Key::O)]),
+    (Cmd::NewTab, "Новая вкладка", "New tab", &[(C, Key::N), (C, Key::T)]),
+    (Cmd::Save, "Сохранить", "Save", &[(C, Key::S)]),
+    (Cmd::SaveAs, "Сохранить как…", "Save as…", &[(CS, Key::S)]),
+    (Cmd::CloseTab, "Закрыть вкладку", "Close the tab", &[(C, Key::W)]),
+    (Cmd::NextTab, "Следующая вкладка", "Next tab", &[(C, Key::Tab), (C, Key::PageDown)]),
+    (Cmd::PrevTab, "Предыдущая вкладка", "Previous tab", &[(CS, Key::Tab), (C, Key::PageUp)]),
+    (Cmd::SidePanel, "Показать / скрыть боковую панель", "Show / hide the side panel", &[(C, Key::B)]),
+    (Cmd::Files, "Файлы", "Files", &[(CS, Key::E)]),
+    (Cmd::Search, "Поиск по проекту", "Search the project", &[(CS, Key::F)]),
+    (Cmd::Find, "Найти", "Find", &[(C, Key::F)]),
+    (Cmd::Replace, "Найти и заменить", "Find and replace", &[(C, Key::H)]),
+    (Cmd::Bigger, "Шрифт крупнее", "Bigger font", &[(C, Key::Plus), (C, Key::Equals)]),
+    (Cmd::Smaller, "Шрифт мельче", "Smaller font", &[(C, Key::Minus)]),
+    (Cmd::Act(Act::Undo), "Отменить", "Undo", &[(C, Key::Z)]),
+    (Cmd::Act(Act::Redo), "Вернуть", "Redo", &[(CS, Key::Z), (C, Key::Y)]),
+    (Cmd::Act(Act::SelectAll), "Выделить всё", "Select all", &[(C, Key::A)]),
+    (Cmd::Act(Act::SelectLine), "Выделить строку", "Select the line", &[(C, Key::L)]),
+    (Cmd::Act(Act::Comment), "Закомментировать строки", "Comment the lines", &[(C, Key::Slash)]),
+    (Cmd::Act(Act::Duplicate), "Повторить строку", "Duplicate the line", &[(C, Key::D)]),
+    (Cmd::Act(Act::DeleteLine), "Удалить строку", "Delete the line", &[(CS, Key::K)]),
+    (Cmd::Act(Act::LineBelow), "Новая строка ниже", "New line below", &[(C, Key::Enter)]),
+    (Cmd::Act(Act::MoveUp), "Переместить строки вверх", "Move the lines up", &[(AS, Key::ArrowUp), (A, Key::ArrowUp)]),
+    (Cmd::Act(Act::MoveDown), "Переместить строки вниз", "Move the lines down", &[(AS, Key::ArrowDown), (A, Key::ArrowDown)]),
+    (Cmd::Act(Act::NextSame), "Курсоры: добавить следующее такое же", "Carets: add the next of the same", &[(A, Key::J)]),
+    (Cmd::Act(Act::AllSame), "Курсоры: на все такие же", "Carets: on all of the same", &[(CAS, Key::J)]),
+    (Cmd::Act(Act::CaretUp), "Курсоры: добавить строкой выше", "Carets: add a line up", &[(CA, Key::ArrowUp)]),
+    (Cmd::Act(Act::CaretDown), "Курсоры: добавить строкой ниже", "Carets: add a line down", &[(CA, Key::ArrowDown)]),
+    (Cmd::Act(Act::Grow), "Расширить выделение по смыслу", "Grow the selection by meaning", &[(AS, Key::ArrowRight)]),
+    (Cmd::Act(Act::Indent), "Сдвинуть строки вправо", "Indent the lines", &[(C, Key::CloseBracket)]),
+    (Cmd::Act(Act::Outdent), "Сдвинуть строки влево", "Outdent the lines", &[(C, Key::OpenBracket)]),
+];
+
+pub fn name(r: &Row) -> &'static str {
+    t(r.1, r.2)
+}
+
+pub fn keys(r: &Row) -> String {
+    r.3.first().map(|(m, k)| KeyboardShortcut::new(*m, *k).format(&egui::ModifierNames::NAMES, false)).unwrap_or_default()
+}
+
+/// The commands whose keys are pressed; the text's own only while it has
+/// the focus (Ctrl+Z in a field is the field's).
+pub fn pressed(ctx: &egui::Context, in_text: bool) -> Vec<Cmd> {
+    ctx.input_mut(|i| {
+        let mut v = Vec::new();
+        i.events.retain(|e| {
+            let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
+            let hit = ALL.iter().find(|r| r.3.iter().any(|(m, k)| k == key && modifiers.matches_exact(*m))).filter(|r| in_text || !matches!(r.0, Cmd::Act(_)));
+            v.extend(hit.map(|r| r.0));
+            hit.is_none()
+        });
+        v
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_key_twice() {
+        let mut v: Vec<_> = super::ALL.iter().flat_map(|r| r.3.iter().map(|k| format!("{k:?}"))).collect();
+        let n = v.len();
+        v.sort();
+        v.dedup();
+        assert_eq!(v.len(), n);
+    }
+}

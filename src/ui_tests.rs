@@ -1,0 +1,250 @@
+//! The window drawn offscreen; pictures land in VERSTAK_SHOT_DIR.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use egui::{Event, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+use crate::app::App;
+
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const PAGE: &str = "<!DOCTYPE html>\n<html lang=\"ru\">\n<head>\n  <title>Верстак</title>\n  <style>\n    .card { color: #ff7a45; background: rgb(40, 44, 52); padding: 12px }\n  </style>\n</head>\n<body>\n  <!-- Карточка -->\n  <div class=\"card\" id=\"main\">\n    <h1>Привет</h1>\n  </div>\n  <script>\n    const items = [1, 2, 3].map((x) => x * 2);\n    function show(name) {\n      return `Hi, ${name}`;\n    }\n  </script>\n</body>\n</html>\n";
+
+struct T {
+    h: Harness<'static, App>,
+    dir: PathBuf,
+    _g: std::sync::MutexGuard<'static, ()>,
+}
+
+fn start(name: &str, open: &str) -> T {
+    let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("verstak-ui-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(dir.join("site/src")).unwrap();
+    unsafe { std::env::set_var("VERSTAK_CONFIG", dir.join("config")) };
+    std::fs::write(dir.join("site/index.html"), PAGE).unwrap();
+    std::fs::write(dir.join("site/style.css"), "body { color: #fff }\n").unwrap();
+    std::fs::write(dir.join("site/src/app.ts"), "export const port: number = 3000;\n").unwrap();
+    std::fs::write(dir.join("site/package.json"), "{\n  \"name\": \"site\"\n}\n").unwrap();
+    let args = vec![dir.join("site"), dir.join("site").join(open)];
+    let h = Harness::builder().with_size([1200.0, 750.0]).with_step_dt(1.0 / 60.0).wgpu().build_eframe(|cc| App::new(&cc.egui_ctx, args));
+    let mut t = T { h, dir, _g: g };
+    for _ in 0..5 {
+        t.h.step();
+    }
+    t
+}
+
+impl Drop for T {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl T {
+    fn key(&mut self, m: Modifiers, key: Key) {
+        for pressed in [true, false] {
+            self.h.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: m });
+            self.h.step();
+        }
+    }
+    fn event(&mut self, e: Event) {
+        self.h.input_mut().events.push(e);
+        self.h.step();
+    }
+    fn text(&mut self, s: &str) {
+        for ch in s.chars() {
+            self.event(Event::Text(ch.to_string()));
+        }
+    }
+    fn body(&self) -> String {
+        let a = self.h.state();
+        a.docs[a.active].b.rope.to_string()
+    }
+    fn wait(&mut self, mut ok: impl FnMut(&mut Harness<'static, App>) -> bool) {
+        for _ in 0..300 {
+            self.h.step();
+            if ok(&mut self.h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("waited too long");
+    }
+    fn shot(&mut self, name: &str) {
+        self.h.step();
+        if let Some(d) = std::env::var_os("VERSTAK_SHOT_DIR") {
+            std::fs::create_dir_all(&d).unwrap();
+            self.h.render().unwrap().save(PathBuf::from(d).join(format!("{name}.png"))).unwrap();
+        }
+    }
+}
+
+const C: Modifiers = Modifiers::COMMAND;
+const NO: Modifiers = Modifiers::NONE;
+
+#[test]
+fn types_and_saves() {
+    let mut t = start("types", "index.html");
+    t.key(C, Key::End);
+    t.text("ul>li.x*2");
+    t.key(NO, Key::Tab);
+    t.text("Раз");
+    assert!(t.body().ends_with("<ul>\n  <li class=\"x\">Раз</li>\n  <li class=\"x\"></li>\n</ul>"), "{}", t.body());
+    assert!(t.h.state().docs[0].b.dirty());
+    t.shot("emmet");
+    t.key(C, Key::S);
+    assert!(!t.h.state().docs[0].b.dirty());
+    assert_eq!(std::fs::read_to_string(t.dir.join("site/index.html")).unwrap(), t.body());
+    for _ in 0..12 {
+        t.key(C, Key::Z);
+    }
+    assert_eq!(t.body(), PAGE);
+    t.key(C, Key::Home);
+    t.shot("page");
+}
+
+#[test]
+fn finds_replaces_and_multi_carets() {
+    let mut t = start("find", "index.html");
+    t.key(C, Key::F);
+    t.text("card");
+    t.h.step();
+    assert_eq!(t.h.state().find.found.len(), 2);
+    t.shot("find");
+    t.key(NO, Key::Escape);
+    t.h.step();
+    assert!(!t.h.state().find.open);
+    // The match is still selected; the next one joins it.
+    t.key(Modifiers::ALT, Key::J);
+    t.text("box");
+    assert!(t.body().contains(".box {") && t.body().contains("class=\"box\""), "{}", t.body());
+    t.shot("carets");
+    // Ctrl+Z in a field is the field's own.
+    let was = t.body();
+    t.key(C, Key::F);
+    t.key(C, Key::Z);
+    assert_eq!(t.body(), was);
+}
+
+#[test]
+fn opens_from_the_palette_and_searches() {
+    let mut t = start("palette", "index.html");
+    t.wait(|h| h.query_by_label("style.css").is_some());
+    t.key(C, Key::P);
+    t.text("apts");
+    t.wait(|h| h.query_by_label("app.ts").is_some());
+    t.shot("palette");
+    t.key(NO, Key::Enter);
+    assert_eq!(t.h.state().docs.len(), 2);
+    assert!(t.body().starts_with("export"));
+    t.text("x");
+    assert!(t.body().starts_with("xexport"), "the text has the focus: {}", t.body());
+    t.key(C, Key::P);
+    t.text(">nord");
+    t.key(NO, Key::Enter);
+    assert_eq!(t.h.state().settings.scheme, "nord");
+    t.key(C | Modifiers::SHIFT, Key::F);
+    t.text("color");
+    t.key(NO, Key::Enter);
+    t.wait(|h| h.query_by_label_contains("style").is_some());
+    for _ in 0..20 {
+        t.h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    t.shot("search");
+    // Closing a changed tab asks first.
+    t.key(C, Key::W);
+    t.h.step();
+    t.shot("ask");
+    assert_eq!(t.h.state().docs.len(), 2);
+    t.h.get_by_label(crate::t("Не сохранять", "Don't save")).click();
+    t.h.step();
+    t.h.step();
+    assert_eq!(t.h.state().docs.len(), 1);
+}
+
+#[test]
+fn mouse_and_clipboard() {
+    let mut t = start("mouse", "style.css");
+    // On "color" of the first line: past the side panel and the numbers.
+    let at = egui::pos2(262.0 + 50.0 + 8.5 * 9.0, 32.0 + 12.0);
+    let click = |t: &mut T, at, m| {
+        t.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            t.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: m });
+        }
+    };
+    click(&mut t, at, NO);
+    click(&mut t, at, NO);
+    let b = &t.h.state().docs[0].b;
+    assert_eq!(b.slice(b.caret().range()), "color", "{:?}", b.carets);
+    t.event(Event::Paste("fill".into()));
+    assert_eq!(t.body(), "body { fill: #fff }\n");
+    // A drag selects.
+    t.event(Event::PointerMoved(at));
+    t.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: NO });
+    for i in 1..8 {
+        t.event(Event::PointerMoved(at + egui::vec2(8.0 * i as f32, 0.0)));
+    }
+    assert!(t.h.state().docs[0].b.caret().range().len() > 3);
+}
+
+#[test]
+fn changed_on_disk() {
+    let mut t = start("disk", "style.css");
+    let f = t.dir.join("site/style.css");
+    let set = |s: &str, secs| {
+        std::fs::write(&f, s).unwrap();
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(secs)).unwrap();
+    };
+    set("a {}\n", 5);
+    t.h.state_mut().check_disk();
+    assert_eq!(t.body(), "a {}\n");
+    t.text("b");
+    set("theirs\n", 10);
+    t.h.state_mut().check_disk();
+    assert_eq!(t.body(), "ba {}\n", "unsaved changes stay");
+    t.key(C, Key::S);
+    t.shot("conflict");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "theirs\n", "not written over unasked");
+    t.h.get_by_label(crate::t("Записать моё", "Write mine")).click();
+    t.h.step();
+    t.h.step();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "ba {}\n");
+}
+
+/// How long typing takes in big files: `cargo test --release big -- --nocapture`.
+#[test]
+fn big_files_stay_quick() {
+    let mut t = start("big", "style.css");
+    let ts = "export function area(w: number, h: number): number {\n  const text = `size ${w} x ${h}`; // note\n  return text.length > 0 ? w * h : 0;\n}\n".repeat(12_500);
+    let long = format!("var a=[{}];", "{\"k\":1,\"s\":\"text\"},".repeat(40_000));
+    for (name, text, limit) in [("big.ts", ts, 60), ("min.js", long, 60)] {
+        let f = t.dir.join("site").join(name);
+        std::fs::write(&f, &text).unwrap();
+        let a = Instant::now();
+        assert!(t.h.state_mut().open(&f));
+        let opened = a.elapsed();
+        t.h.step();
+        t.key(C, Key::End);
+        let mut worst = std::time::Duration::ZERO;
+        let mut all = std::time::Duration::ZERO;
+        for i in 0..40 {
+            if i == 20 {
+                t.key(C, Key::Home);
+            }
+            let a = Instant::now();
+            t.event(Event::Text("x".into()));
+            worst = worst.max(a.elapsed());
+            all += a.elapsed();
+        }
+        println!("{name}: {} KB, {} lines, open {opened:?}, a letter {:?}, worst {worst:?}", text.len() / 1024, text.lines().count(), all / 40);
+        t.shot(name);
+        if !cfg!(debug_assertions) {
+            assert!((all / 40).as_millis() < limit, "{name}");
+        }
+    }
+}
