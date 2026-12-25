@@ -32,6 +32,7 @@ pub enum Cmd {
     Stop,
     Site,
     Terminal,
+    Models,
     Act(Act),
 }
 
@@ -70,6 +71,7 @@ pub const ALL: &[Row] = &[
     (Cmd::Stop, "Остановить сайт", "Stop the site", &[(Modifiers::SHIFT, Key::F5)]),
     (Cmd::Site, "Открыть окно сайта", "Open the site's window", &[(N, Key::F6)]),
     (Cmd::Terminal, "Терминал", "Terminal", &[(C, Key::Backtick), (N, Key::F4)]),
+    (Cmd::Models, "Модели и запросы (ORM)", "Models and queries (ORM)", &[(CS, Key::M)]),
     (Cmd::Act(Act::Undo), "Отменить", "Undo", &[(C, Key::Z)]),
     (Cmd::Act(Act::Redo), "Вернуть", "Redo", &[(CS, Key::Z), (C, Key::Y)]),
     (Cmd::Act(Act::SelectAll), "Выделить всё", "Select all", &[(C, Key::A)]),

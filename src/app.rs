@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "ide.rs"]
 pub mod ide;
+#[path = "orm.rs"]
+pub mod orm;
 
 use crate::actions::{Ed, Find, indent_of, pattern};
 use crate::buffer::{Buffer, Caret};
@@ -275,6 +277,11 @@ impl App {
         self.side.get_or_insert(Side::Files);
     }
 
+    #[cfg(test)]
+    pub fn open_for_test(&mut self, f: &Path) {
+        self.open_folder(f.into(), &egui::Context::default());
+    }
+
     fn add(&mut self, path: Option<PathBuf>, t: files::Text) {
         let b = Buffer::new(&t.text);
         let s = Syntax::new(path.as_deref().map_or(Lang::Plain, Lang::of), &b.rope);
@@ -282,6 +289,7 @@ impl App {
         self.docs.push(Doc { id: self.next, path, b, s, view: View::default(), unit, crlf: t.crlf, time: t.time, differs: false });
         self.next += 1;
         self.active = self.docs.len() - 1;
+        self.ide.orm.front = false;
         self.refocus = true;
     }
 
@@ -292,6 +300,7 @@ impl App {
     pub fn open(&mut self, path: &Path) -> bool {
         let path = path.canonicalize().unwrap_or(path.to_path_buf());
         self.refocus = true;
+        self.ide.orm.front = false;
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&path)) {
             self.active = i;
             return true;
@@ -447,6 +456,7 @@ impl App {
                     self.pick_save(d.id, ctx);
                 }
             }
+            Cmd::CloseTab if self.ide.orm.front => self.ide.orm = orm::Orm::default(),
             Cmd::CloseTab => {
                 if let Some(d) = self.docs.get(self.active) {
                     self.close(d.id, false);
@@ -454,6 +464,7 @@ impl App {
             }
             Cmd::NextTab | Cmd::PrevTab => {
                 let n = self.docs.len().max(1);
+                self.ide.orm.front = false;
                 self.active = (self.active + if cmd == Cmd::NextTab { 1 } else { n - 1 }) % n;
                 self.refocus = true;
             }
@@ -484,6 +495,7 @@ impl App {
             Cmd::Stop => self.stop_server(),
             Cmd::Site => self.open_site(ctx),
             Cmd::Terminal => self.toggle_terminal(ctx),
+            Cmd::Models => self.open_models(ctx),
             Cmd::Act(a) => {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.ed().act(a);
@@ -582,7 +594,8 @@ impl App {
         }
         let ed_id = |d: &Doc| Id::new(("text", d.id));
         self.ide_news(&ctx);
-        let blocked = self.ask.is_some() || self.palette.is_some() || self.ide.new.is_some();
+        self.orm_news(&ctx);
+        let blocked = self.ask.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.ide.orm.dialog();
         if !blocked {
             let in_text = self.docs.get(self.active).is_some_and(|d| ctx.memory(|m| m.has_focus(ed_id(d))));
             let focus = if in_text {
@@ -604,10 +617,15 @@ impl App {
             egui::Panel::left("side").resizable(true).default_size(250.0).frame(back.inner_margin(egui::Margin::symmetric(6, 6))).show(ui, |ui| self.side_ui(ui));
         }
         egui::Panel::top("tabs").frame(egui::Frame::new().fill(c(s.back))).show_separator_line(false).show(ui, |ui| self.tabs(ui));
-        if self.find.open && !self.docs.is_empty() {
+        if self.find.open && !self.docs.is_empty() && !self.ide.orm.front {
             egui::Panel::top("find").frame(egui::Frame::new().fill(c(s.bg)).inner_margin(6.0)).show(ui, |ui| self.find_ui(ui));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c(s.field))).show(ui, |ui| {
+            if self.ide.orm.front {
+                self.refocus = false;
+                self.orm_ui(ui);
+                return;
+            }
             let Some(d) = self.docs.get_mut(self.active) else {
                 self.welcome(ui);
                 return;
@@ -635,6 +653,7 @@ impl App {
             view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
         });
         self.new_ui(&ctx);
+        self.orm_dialogs(&ctx);
         self.palette_ui(&ctx);
         self.ask_ui(&ctx);
         if let Some((text, when)) = &self.note {
@@ -700,8 +719,16 @@ impl App {
         egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 1.0;
+                if self.ide.orm.open {
+                    let r = ui.add_sized([96.0, 32.0], egui::Button::selectable(self.ide.orm.front, t("Модели", "Models")));
+                    if r.middle_clicked() {
+                        self.ide.orm = orm::Orm::default();
+                    } else if r.clicked() {
+                        self.ide.orm.front = true;
+                    }
+                }
                 for (i, d) in self.docs.iter().enumerate() {
-                    let on = i == self.active;
+                    let on = i == self.active && !self.ide.orm.front;
                     let col = c(if on { s.text } else { s.weak });
                     let g = ui.painter().layout_no_wrap(d.name(), FontId::proportional(13.0), col);
                     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 58.0, 32.0), Sense::click());
@@ -740,6 +767,7 @@ impl App {
         });
         if let Some(i) = pick {
             self.active = i;
+            self.ide.orm.front = false;
             self.refocus = true;
         }
         if let Some(id) = close {

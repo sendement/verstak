@@ -85,7 +85,7 @@ impl Line {
     }
 }
 
-fn colour(s: &Scheme, t: Tok) -> Color32 {
+pub fn colour(s: &Scheme, t: Tok) -> Color32 {
     let w = &s.words;
     c(match t {
         Tok::Text => w[9],

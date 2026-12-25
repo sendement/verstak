@@ -130,7 +130,7 @@ fn run(s: &Step, tx: &Sender<Msg>, pid: &AtomicU32, stop: &AtomicBool, ctx: &egu
     ok
 }
 
-fn kill(pid: u32, hard: bool) {
+pub fn kill(pid: u32, hard: bool) {
     if pid == 0 {
         return;
     }

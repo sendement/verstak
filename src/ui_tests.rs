@@ -260,6 +260,129 @@ fn big_files_stay_quick() {
     }
 }
 
+/// Models looked at, asked, changed; migrations made. Needs the network.
+#[test]
+#[ignore]
+fn real_orm() {
+    use crate::app::orm::{Build, Cond, What};
+    let mut t = start("orm", "index.html");
+    let p = crate::django::Plan { parent: t.dir.clone(), name: "shop".into(), python: "3.13".into(), admin_password: "x".into(), ..Default::default() };
+    let mut j = crate::proc::Job::start("new", p.steps(), &Default::default());
+    while !j.poll() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(j.done, Some(true), "{:?}", j.lines);
+    let ctx = t.h.ctx.clone();
+    let dir = p.dir();
+    // The window's own way of opening a folder.
+    drop(ctx);
+    t.h.state_mut().open_for_test(&dir);
+    t.h.step();
+    t.key(C | Modifiers::SHIFT, Key::M);
+    t.wait_long(|h| !h.state().ide.orm.models().is_empty());
+    let settle = |t: &mut T| {
+        t.wait_long(|h| !h.state().ide.orm.busy());
+        for _ in 0..4 {
+            t.h.step();
+        }
+    };
+    settle(&mut t);
+    let own: Vec<_> = t.h.state().ide.orm.models().iter().map(|m| m.label.clone()).take(2).collect();
+    assert_eq!(own, ["main.Category", "main.Article"]);
+    t.h.state_mut().ide.orm.current = "main.Article".into();
+    t.shot("orm-diagram");
+    // The rows of a model.
+    t.h.get_by_label(crate::t("Данные", "Data")).click();
+    t.h.step();
+    settle(&mut t);
+    let a = t.h.state().ide.orm.answer.as_ref().unwrap();
+    assert!(a.error.is_none() && a.rows.len() == 3, "{:?}", a.error);
+    // A query put together.
+    {
+        let o = &mut t.h.state_mut().ide.orm;
+        o.build = Some(Build { conds: vec![Cond { path: "category__name".into(), look: 1, value: "мет".into(), not: false }, Cond { path: "published".into(), look: 0, value: "1".into(), not: false }], ..Default::default() });
+        o.query = "Article.objects.filter(category__name__icontains=\"мет\", published=True)".into();
+    }
+    t.h.step();
+    t.h.get_by_label(crate::t("▶ Выполнить", "▶ Run")).click();
+    t.h.step();
+    settle(&mut t);
+    assert_eq!(t.h.state().ide.orm.answer.as_ref().unwrap().rows.len(), 1);
+    t.shot("orm-query");
+    // One that changes data: a trial first.
+    let ask = |t: &mut T, q: &str| {
+        t.h.state_mut().ide.orm.query = q.into();
+        t.h.step();
+        t.h.get_by_label(crate::t("▶ Выполнить", "▶ Run")).click();
+        t.h.step();
+        settle(t);
+        t.h.state().ide.orm.answer.clone().unwrap()
+    };
+    let a = ask(&mut t, "Article.objects.update(published=True)");
+    assert!(a.changed == 3 && !a.kept);
+    t.shot("orm-trial");
+    assert_eq!(ask(&mut t, "Article.objects.filter(published=True).count()").text.unwrap(), "2");
+    ask(&mut t, "Article.objects.update(published=True)");
+    t.h.get_by_label(crate::t("Выполнить по-настоящему", "Do it for real")).click();
+    t.h.step();
+    settle(&mut t);
+    assert!(t.h.state().ide.orm.answer.as_ref().unwrap().kept);
+    assert_eq!(ask(&mut t, "Article.objects.filter(published=True).count()").text.unwrap(), "3");
+    let a = ask(&mut t, "Article.objects.filter(nme=1)");
+    assert!(a.error.unwrap().contains("Choices are"));
+    // A new model by the form, then its migration.
+    t.h.get_by_label(crate::t("+ Модель", "+ Model")).click();
+    t.h.step();
+    {
+        let f = t.h.state_mut().ide.orm.form.as_mut().unwrap();
+        assert_eq!((&f.what, f.app.as_str()), (&What::Model, "main"));
+        f.name = "Tag".into();
+        f.rows[0].name = "name".into();
+    }
+    t.h.step();
+    t.shot("orm-form");
+    t.h.get_by_label(crate::t("Записать", "Write")).click();
+    t.h.step();
+    settle(&mut t);
+    assert!(t.h.state().ide.orm.form.is_none());
+    let code = std::fs::read_to_string(dir.join("main/models.py")).unwrap();
+    assert!(code.contains("class Tag(models.Model):"), "{code}");
+    // (And a required field, for the question.)
+    std::fs::write(dir.join("main/models.py"), code.replace("    text = ", "    views = models.IntegerField()\n    text = ")).unwrap();
+    t.wait_long(|h| h.state().ide.orm.models().iter().any(|m| m.fields.iter().any(|f| f.name == "views")));
+    settle(&mut t);
+    let mig = |t: &mut T| {
+        t.h.step();
+        t.wait_long(|h| h.state().ide.orm.migration.as_ref().is_some_and(|m| m.ready));
+        // (The dialog finds its place in a few frames.)
+        for _ in 0..40 {
+            t.h.step();
+        }
+    };
+    t.h.get_by_label(crate::t("Миграции", "Migrations")).click();
+    t.h.step();
+    mig(&mut t);
+    assert!(t.h.state().ide.orm.migration.as_ref().unwrap().question.is_some());
+    t.shot("orm-question");
+    t.h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    t.h.step();
+    t.text("0");
+    t.key(NO, Key::Enter);
+    mig(&mut t);
+    assert!(t.h.state().ide.orm.migration.as_ref().unwrap().new.as_ref().unwrap().contains("Create model Tag"));
+    t.shot("orm-migration");
+    t.h.get_by_label(crate::t("Записать и посмотреть SQL", "Write it and see the SQL")).click();
+    t.wait_long(|h| h.state().ide.orm.migration.as_ref().unwrap().new.is_none());
+    mig(&mut t);
+    t.shot("orm-sql");
+    t.h.get_by_label(crate::t("Применить к базе", "Apply to the database")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().ide.task.as_ref().is_some_and(|j| j.done.is_some()));
+    assert_eq!(t.h.state().ide.task.as_ref().unwrap().done, Some(true));
+    let a = ask(&mut t, "Tag.objects.count(), Article.objects.filter(views=0).count()");
+    assert_eq!(a.rows.len(), 2, "{:?}", a.error);
+}
+
 /// A whole project from the window, run and looked at. Needs the network.
 #[test]
 #[ignore]

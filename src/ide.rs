@@ -50,6 +50,7 @@ pub struct Ide {
     error: String,
     install: String,
     pub new: Option<New>,
+    pub orm: orm::Orm,
 }
 
 impl Default for Ide {
@@ -74,6 +75,7 @@ impl Default for Ide {
             error: String::new(),
             install: String::new(),
             new: None,
+            orm: orm::Orm::default(),
         }
     }
 }
@@ -103,8 +105,8 @@ fn take<T>(rx: &mut News<T>) -> Option<Result<T, String>> {
     }
 }
 
-const GREEN: Color32 = Color32::from_rgb(90, 180, 100);
-const RED: Color32 = Color32::from_rgb(225, 95, 85);
+pub const GREEN: Color32 = Color32::from_rgb(90, 180, 100);
+pub const RED: Color32 = Color32::from_rgb(225, 95, 85);
 
 /// A free port from this one on.
 fn free_port(host: &str, from: u16) -> u16 {
@@ -112,7 +114,7 @@ fn free_port(host: &str, from: u16) -> u16 {
 }
 
 /// The site in a window of its own, without a browser's bars.
-fn site_window(ctx: &egui::Context, url: &str) {
+pub fn site_window(ctx: &egui::Context, url: &str) {
     let browser = ["vivaldi-stable", "vivaldi", "chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable", "msedge", "chrome"].iter().find_map(|b| find(b));
     let started = browser.and_then(|b| std::process::Command::new(b).arg(format!("--app={url}")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok());
     match started {
@@ -294,7 +296,7 @@ impl App {
         Some(t)
     }
 
-    fn task(&mut self, title: &str, steps: Vec<Step>, ctx: &egui::Context) {
+    pub(super) fn task(&mut self, title: &str, steps: Vec<Step>, ctx: &egui::Context) {
         if self.ide.busy() {
             self.say(t("Ещё выполняется прошлая команда", "The last command is still running"));
             return;
@@ -377,6 +379,10 @@ impl App {
             if let Some(dir) = self.ide.project.manage.clone() {
                 self.run_ui(ui, &mut cmd);
                 ui.add_space(8.0);
+                if ui.button(t("Модели и запросы (ORM)", "Models and queries (ORM)")).on_hover_text("Ctrl+Shift+M").clicked() {
+                    cmd = Some(Cmd::Models);
+                }
+                ui.add_space(8.0);
                 self.manage_ui(ui, &dir, &py);
                 ui.add_space(8.0);
             }
@@ -436,7 +442,8 @@ impl App {
                 (t("Проверка", "Check"), "check", "manage.py check"),
             ] {
                 if ui.button(name).on_hover_text(tip).clicked() {
-                    go = Some(a.into());
+                    // (With its questions, which a plain run can't ask.)
+                    if a == "makemigrations" { self.open_migration(&ctx) } else { go = Some(a.into()) }
                 }
             }
             if ui.button("Shell").on_hover_text(t("Python с моделями проекта, в терминале", "Python with the project's models, in the terminal")).clicked() {
