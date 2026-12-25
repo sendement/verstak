@@ -6,6 +6,7 @@ use std::net::TcpListener;
 use std::sync::OnceLock;
 
 use super::*;
+use crate::django::docker::{self, State, free_port};
 use crate::django::{self, Db, EXTRAS, Package, Plan, Project, Python, Release};
 use crate::proc::{Job, Step, find};
 use crate::term::Term;
@@ -26,6 +27,8 @@ pub struct New {
     releases: Result<Vec<Release>, String>,
     pythons_rx: News<Vec<Python>>,
     releases_rx: News<Vec<Release>>,
+    pub docker: Option<State>,
+    docker_rx: News<State>,
     pub job: Option<Job>,
 }
 
@@ -34,9 +37,17 @@ pub struct Ide {
     looked: Option<Instant>,
     pub server: Option<Job>,
     host: String,
-    port: String,
+    pub port: String,
     /// Where the site answers, once it does.
     pub url: Option<String>,
+    /// Run in containers, where the project has them.
+    pub in_docker: bool,
+    pub docker: Option<State>,
+    docker_rx: News<State>,
+    /// The site in containers is on this port here.
+    docker_port: Option<u16>,
+    /// To be run once it's known what there is.
+    run_later: bool,
     window: bool,
     pub task: Option<Job>,
     manage: String,
@@ -63,6 +74,11 @@ impl Default for Ide {
             host: "127.0.0.1".into(),
             port: "8000".into(),
             url: None,
+            in_docker: true,
+            docker: None,
+            docker_rx: None,
+            docker_port: None,
+            run_later: false,
             window: true,
             task: None,
             manage: String::new(),
@@ -110,11 +126,6 @@ fn take<T>(rx: &mut News<T>) -> Option<Result<T, String>> {
 pub const GREEN: Color32 = Color32::from_rgb(90, 180, 100);
 pub const RED: Color32 = Color32::from_rgb(225, 95, 85);
 
-/// A free port from this one on.
-fn free_port(host: &str, from: u16) -> u16 {
-    (from..from.saturating_add(50)).find(|p| TcpListener::bind((host, *p)).is_ok()).unwrap_or(from)
-}
-
 /// The site in a window of its own, without a browser's bars.
 pub fn site_window(ctx: &egui::Context, url: &str) {
     if !crate::os::browser().is_some_and(|b| crate::os::launch(&b, &[format!("--app={url}")])) {
@@ -153,6 +164,16 @@ impl App {
             i.project = django::detect(f);
             i.looked = Some(Instant::now());
         }
+        if i.project.docker.is_some() && i.docker.is_none() && i.docker_rx.is_none() {
+            i.docker_rx = aside(ctx, || Ok(docker::look()));
+        }
+        if let Some(r) = take(&mut i.docker_rx) {
+            i.docker = Some(r.unwrap_or(State::Missing));
+            if std::mem::take(&mut i.run_later) {
+                self.start_server(ctx);
+            }
+        }
+        let i = &mut self.ide;
         let mut show = None;
         if let Some(s) = &mut i.server {
             let from = s.lines.len();
@@ -160,7 +181,7 @@ impl App {
             if i.url.is_none()
                 && let Some(u) = s.lines[from.min(s.lines.len())..].iter().find_map(|l| l.split_once("server at ")?.1.split_whitespace().next())
             {
-                i.url = Some(u.replace("0.0.0.0", "127.0.0.1"));
+                i.url = Some(i.docker_port.map_or_else(|| u.replace("0.0.0.0", "127.0.0.1"), |p| format!("http://127.0.0.1:{p}/")));
                 if i.window {
                     show = i.url.clone();
                 }
@@ -209,6 +230,10 @@ impl App {
             if let Some(r) = take(&mut n.releases_rx) {
                 n.releases = r;
             }
+            if let Some(r) = take(&mut n.docker_rx) {
+                n.docker = r.ok();
+                n.plan.engine = n.docker.as_ref().and_then(|d| d.engine().cloned());
+            }
             if let Some(j) = &mut n.job {
                 j.poll();
             }
@@ -229,21 +254,44 @@ impl App {
             self.say(t("В папке нет manage.py или окружения .venv", "The folder has no manage.py or no .venv"));
             return;
         };
+        if i.project.docker.is_some() && i.docker.is_none() {
+            i.run_later = true;
+            return;
+        }
         let was = i.running();
-        i.server = None;
+        let was_docker = i.docker_port.take().filter(|_| was);
+        if let Some(mut s) = i.server.take() {
+            // (Its containers are stopped by the first step below, not aside.)
+            s.end = None;
+        }
         i.url = None;
         let host = i.host.trim().to_string();
         let port = i.port.trim().parse().unwrap_or(8000);
         // (The one just stopped lets its port go in a moment.)
-        for _ in 0..if was { 40 } else { 0 } {
+        for _ in 0..if was && was_docker.is_none() { 40 } else { 0 } {
             if TcpListener::bind((host.as_str(), port)).is_ok() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+        if let Some(e) = i.docker.as_ref().and_then(State::engine).filter(|_| i.in_docker && i.project.docker.is_some()) {
+            let free = was_docker.unwrap_or_else(|| free_port("127.0.0.1", port));
+            let stop = e.step("stop", &dir, &["stop", "web"]);
+            let mut steps = if was_docker.is_some() { vec![stop.clone()] } else { Vec::new() };
+            steps.push(e.step("web", &dir, &["up", "--build", "web"]).env("SITE_PORT", &free.to_string()));
+            let mut j = Job::start("Docker", steps, ctx);
+            j.end = Some(stop);
+            i.docker_port = Some(free);
+            i.server = Some(j);
+            i.tab = Some(Tab::Server);
+            return;
+        }
         let free = free_port(&host, port);
         let at = format!("{host}:{free}");
-        let mut j = Job::start("runserver", vec![Step::run("runserver", &dir, py, &["manage.py", "runserver", &at])], ctx);
+        let mut steps = self.db_first();
+        steps.push(Step::run("runserver", &dir, py, &["manage.py", "runserver", &at]));
+        let i = &mut self.ide;
+        let mut j = Job::start("runserver", steps, ctx);
         if free != port {
             j.lines.push(format!("{} {port} {} {free}", t("Порт", "Port"), t("занят, взят", "is taken, using")));
         }
@@ -251,7 +299,17 @@ impl App {
         i.tab = Some(Tab::Server);
     }
 
+    /// The project's own database started, if it's in a container.
+    pub(super) fn db_first(&self) -> Vec<Step> {
+        let i = &self.ide;
+        match (&i.project, i.docker.as_ref().and_then(State::engine)) {
+            (Project { python: Some(py), manage: Some(dir), docker: Some(true) }, Some(e)) => e.db(dir, py),
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn stop_server(&mut self) {
+        self.ide.run_later = false;
         if let Some(s) = &self.ide.server {
             s.stop();
         }
@@ -405,6 +463,36 @@ impl App {
             ui.add_enabled(!on, egui::TextEdit::singleline(&mut i.port).desired_width(45.0));
         });
         ui.checkbox(&mut i.window, t("Открывать окно сайта", "Open the site's window"));
+        let mut db = None;
+        if let Some(own_db) = i.project.docker {
+            let works = i.docker.as_ref().is_some_and(|d| d.engine().is_some());
+            ui.add_enabled_ui(works && !on, |ui| {
+                let mut v = works && i.in_docker;
+                if ui.checkbox(&mut v, t("Запускать в Docker", "Run in Docker")).on_hover_text("compose.yaml").changed() {
+                    i.in_docker = v;
+                }
+            });
+            match &i.docker {
+                None => _ = ui.spinner(),
+                Some(d) if !works => {
+                    if docker_state(ui, d) {
+                        i.docker = None;
+                    }
+                }
+                Some(_) if own_db => {
+                    ui.horizontal(|ui| {
+                        ui.label(t("База в Docker", "Database in Docker"));
+                        if ui.small_button(t("Включить", "Start")).clicked() {
+                            db = Some(true);
+                        }
+                        if ui.small_button(t("Выключить", "Stop")).clicked() {
+                            db = Some(false);
+                        }
+                    });
+                }
+                Some(_) => {}
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if on {
                 if ui.button(t("⏹ Остановить", "⏹ Stop")).clicked() {
@@ -428,6 +516,15 @@ impl App {
                 }
             }
         });
+        if let Some(start) = db {
+            let e = self.ide.docker.as_ref().and_then(State::engine);
+            let steps = match (start, e, &self.ide.project.manage) {
+                (false, Some(e), Some(dir)) => vec![e.step("db", dir, &["stop", "db"])],
+                _ => self.db_first(),
+            };
+            let ctx = ui.ctx().clone();
+            self.task(t("База в Docker", "Database in Docker"), steps, &ctx);
+        }
     }
 
     fn manage_ui(&mut self, ui: &mut Ui, dir: &Path, py: &Path) {
@@ -460,7 +557,9 @@ impl App {
         }
         if let Some(a) = go {
             let a: Vec<&str> = std::iter::once("manage.py").chain(a.split_whitespace()).collect();
-            self.task(&a.join(" "), vec![Step::run("manage.py", dir, py, &a)], &ctx);
+            let mut steps = self.db_first();
+            steps.push(Step::run("manage.py", dir, py, &a));
+            self.task(&a.join(" "), steps, &ctx);
         }
         if let Some(a) = talk {
             let line = format!("cd {}; python manage.py {a}\r", crate::term::quote(dir));
@@ -608,7 +707,7 @@ impl App {
         if let Some(p) = self.folder.as_ref().and_then(|f| f.parent()) {
             plan.parent = p.to_path_buf();
         }
-        self.ide.new = Some(New { plan, pythons: Ok(Vec::new()), releases: Ok(Vec::new()), pythons_rx: aside(ctx, django::pythons), releases_rx: aside(ctx, django::releases), job: None });
+        self.ide.new = Some(New { plan, pythons: Ok(Vec::new()), releases: Ok(Vec::new()), pythons_rx: aside(ctx, django::pythons), releases_rx: aside(ctx, django::releases), docker: None, docker_rx: aside(ctx, || Ok(docker::look())), job: None });
     }
 
     pub(super) fn new_ui(&mut self, ctx: &egui::Context) {
@@ -655,6 +754,25 @@ impl App {
             self.open(&d.join(if n.plan.ready { "main/models.py" } else { "config/settings.py" }));
         }
     }
+}
+
+/// Why containers can't be run; true: to look again.
+fn docker_state(ui: &mut Ui, d: &State) -> bool {
+    let (what, how) = d.words();
+    ui.colored_label(if d.engine().is_some() { GREEN } else { Color32::from_rgb(230, 150, 60) }, what);
+    if !how.is_empty() {
+        ui.weak(how);
+    }
+    let mut again = false;
+    if d.engine().is_none() {
+        ui.horizontal(|ui| {
+            again = ui.small_button(t("Проверить снова", "Look again")).clicked();
+            if matches!(d, State::Missing | State::NoCompose(_)) && ui.small_button(t("Как установить", "How to install")).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(docker::HOW));
+            }
+        });
+    }
+    again
 }
 
 impl New {
@@ -732,7 +850,26 @@ impl New {
                 }
             });
             ui.end_row();
-            if p.db != Db::Sqlite {
+            ui.label("Docker");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut p.docker, t("Dockerfile и compose.yaml для разработки", "Dockerfile and compose.yaml for development"));
+                if p.docker {
+                    if p.db != Db::Sqlite && p.engine.is_some() {
+                        ui.checkbox(&mut p.db_docker, t("База в контейнере: ставить сервер не нужно", "The database in a container: no server to install"));
+                    }
+                    match &self.docker {
+                        None => _ = ui.spinner(),
+                        Some(d) => {
+                            if docker_state(ui, d) {
+                                self.docker = None;
+                                self.docker_rx = aside(ui.ctx(), || Ok(docker::look()));
+                            }
+                        }
+                    }
+                }
+            });
+            ui.end_row();
+            if p.db != Db::Sqlite && !p.db_inside() {
                 ui.label(t("Сервер", "Server"));
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut p.host).desired_width(160.0));
@@ -751,11 +888,11 @@ impl New {
                     ui.add(egui::TextEdit::singleline(&mut p.password).password(true).desired_width(160.0));
                 });
                 ui.end_row();
-                if p.db == Db::Mysql {
-                    ui.label("");
-                    ui.weak(t("mysqlclient собирается на месте: нужны компилятор и libmariadb", "mysqlclient is built here: it needs a compiler and libmariadb"));
-                    ui.end_row();
-                }
+            }
+            if p.db == Db::Mysql {
+                ui.label("");
+                ui.weak(t("mysqlclient собирается на месте: нужны компилятор и libmariadb", "mysqlclient is built here: it needs a compiler and libmariadb"));
+                ui.end_row();
             }
             ui.label(t("Шаблон", "Template"));
             ui.horizontal(|ui| {

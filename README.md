@@ -20,6 +20,7 @@ cargo run --release -- path/to/project
 ## Django
 
 - new project (Ctrl+Shift+N): Python of a chosen version, .venv, Django, extras, SQLite / PostgreSQL / MySQL, an administrator, a ready site or an empty project
+- Docker for work on the project, if wanted: `Dockerfile`, `compose.yaml`, PostgreSQL or MySQL in a container; the wizard says whether the system has Docker (or Podman) with Compose and what's missing; F5 runs the site in containers or in .venv
 - `requirements.txt` with exact versions; another user sets everything up with `python bootstrap.py`
 - the site run on this machine (F5) and shown in a window of its own (F6)
 - migrations, tests, any manage.py command; a place in a traceback opens on a click

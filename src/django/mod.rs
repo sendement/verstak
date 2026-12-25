@@ -1,6 +1,7 @@
 //! Django projects: made anew (venv, packages, database, a site that works
 //! at once), found in a folder, their packages.
 
+pub mod docker;
 pub mod release;
 pub mod scan;
 
@@ -80,6 +81,13 @@ pub struct Plan {
     pub admin: String,
     pub admin_password: String,
     pub git: bool,
+    /// Dockerfile and compose.yaml for work on it.
+    pub docker: bool,
+    /// The database in a container, when there's an engine for it.
+    pub db_docker: bool,
+    pub engine: Option<docker::Engine>,
+    /// What Compose calls it.
+    pub tag: String,
 }
 
 impl Default for Plan {
@@ -101,6 +109,10 @@ impl Default for Plan {
             admin: "admin".into(),
             admin_password: String::new(),
             git: true,
+            docker: false,
+            db_docker: true,
+            engine: None,
+            tag: String::new(),
         }
     }
 }
@@ -157,8 +169,12 @@ impl Plan {
             return s("Выберите версию Python", "Choose a Python version");
         }
         let one_line = [&self.host, &self.port, &self.base, &self.user, &self.password].iter().all(|v| !v.contains('\n'));
-        if self.db != Db::Sqlite && (self.base.trim().is_empty() || self.user.trim().is_empty() || !one_line) {
+        if self.db != Db::Sqlite && !self.db_inside() && (self.base.trim().is_empty() || self.user.trim().is_empty() || !one_line) {
             return s("Укажите имя базы и пользователя", "Give the database's name and user");
+        }
+        // (Compose reads .env as well, and takes a quote for the start of one.)
+        if self.docker && self.db != Db::Sqlite && [&self.host, &self.base, &self.user, &self.password].iter().any(|v| v.trim().starts_with(['"', '\''])) {
+            return s("С Docker имя базы, пользователь и пароль не могут начинаться с кавычки", "With Docker the database's name, user and password can't start with a quote");
         }
         if self.admin.trim().is_empty() || self.admin_password.is_empty() {
             return s("Придумайте логин и пароль администратора", "Think up the administrator's login and password");
@@ -265,10 +281,13 @@ impl Plan {
         let mut s = format!("SECRET_KEY={}\nDEBUG=1\nALLOWED_HOSTS=localhost,127.0.0.1\n", if example { String::new() } else { secret() });
         if self.db != Db::Sqlite {
             let port = if self.port.trim().is_empty() { self.db.port() } else { self.port.trim() };
-            s += &format!("DB_NAME={}\nDB_USER={}\nDB_PASSWORD={}\nDB_HOST={}\nDB_PORT={port}\n", self.base.trim(), if example { "" } else { self.user.trim() }, if example { "" } else { &self.password }, self.host.trim());
+            s += &format!("DB_NAME={}\nDB_USER={}\nDB_PASSWORD={}\nDB_HOST={}\nDB_PORT={port}\n", self.base.trim(), if example && !self.db_inside() { "" } else { self.user.trim() }, if example { "" } else { &self.password }, self.host.trim());
         }
         if self.has("django-cors-headers") {
             s += "CORS_ALLOWED_ORIGINS=http://localhost:5173\n";
+        }
+        if self.docker {
+            s += &if example { "# Docker\nAPP_USER=\nSITE_PORT=8000\n".to_string() } else { self.docker_env() };
         }
         s
     }
@@ -293,6 +312,11 @@ impl Plan {
         write(d.join(".gitignore"), ".venv/\n__pycache__/\n*.pyc\n.env\ndb.sqlite3\nstaticfiles/\nmedia/\nrelease/\n")?;
         write(d.join(".python-version"), &format!("{}\n", self.python))?;
         write(d.join("bootstrap.py"), include_str!("bootstrap.py"))?;
+        if self.docker {
+            for (p, text) in self.docker_files() {
+                write(d.join(p), &text)?;
+            }
+        }
         if self.has("pytest-django") {
             write(d.join("pytest.ini"), "[pytest]\nDJANGO_SETTINGS_MODULE = config.settings\npython_files = tests.py test_*.py\n")?;
         }
@@ -321,16 +345,21 @@ impl Plan {
         write(
             d.join("README.md"),
             &format!(
-                "# {}\n\nDjango, {}, Python {}.\n\n{}\n\n```\npython bootstrap.py\n```\n",
+                "# {}\n\nDjango, {}, Python {}.\n\n{}\n\n```\npython bootstrap.py\n```\n{}",
                 self.name.trim(),
                 self.db.name(),
                 self.python,
-                t("Развернуть у себя после клонирования (venv, зависимости, .env, база):", "Set up after a clone (venv, dependencies, .env, database):")
+                t("Развернуть у себя после клонирования (venv, зависимости, .env, база):", "Set up after a clone (venv, dependencies, .env, database):"),
+                if self.docker { format!("\n{}\n\n```\npython bootstrap.py --docker\n```\n", t("Или в Docker, без venv:", "Or in Docker, without a venv:")) } else { String::new() }
             ),
         )
     }
 
     pub fn steps(&self) -> Vec<Step> {
+        self.settled().all_steps()
+    }
+
+    fn all_steps(&self) -> Vec<Step> {
         let d = self.dir();
         let uv = find("uv").unwrap_or("uv".into());
         let py = python_in(&d.join(".venv"));
@@ -358,7 +387,9 @@ impl Plan {
             output(c).map(|_| ())
         }));
         v.push(Step::make(t("Настройки и шаблон", "Settings and template"), p(Plan::write_config)));
-        if self.db != Db::Sqlite {
+        if let Some(e) = self.engine.as_ref().filter(|_| self.db_inside()) {
+            v.extend(e.db(&d, &py));
+        } else if self.db != Db::Sqlite {
             v.push(Step::run(t("База данных", "Database"), &d, py.clone(), &["-c", include_str!("create_db.py")]));
         }
         if self.ready {
@@ -413,12 +444,15 @@ pub struct Project {
     pub python: Option<PathBuf>,
     /// Where manage.py is.
     pub manage: Option<PathBuf>,
+    /// It has our compose.yaml; whether with a database.
+    pub docker: Option<bool>,
 }
 
 pub fn detect(dir: &Path) -> Project {
     let python = [".venv", "venv", "env"].iter().map(|v| python_in(&dir.join(v))).find(|p| p.exists());
     let manage = std::iter::once(dir.to_path_buf()).chain(crate::files::list(dir).into_iter().filter(|e| e.dir && !e.name.starts_with('.') && e.name != "node_modules").map(|e| e.path)).find(|d| d.join("manage.py").is_file());
-    Project { python, manage }
+    let docker = manage.as_deref().and_then(docker::has_db);
+    Project { python, manage, docker }
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -581,7 +615,7 @@ mod tests {
         assert!(py_run(&["manage.py", "shell", "-c", &code]).contains("fine"));
         let req = std::fs::read_to_string(d.join("requirements.txt")).unwrap();
         assert!(req.contains("django==") && !req.contains("\npip=="), "{req}");
-        assert_eq!(detect(&d), Project { python: Some(py), manage: Some(d.clone()) });
+        assert_eq!(detect(&d), Project { python: Some(py), manage: Some(d.clone()), docker: p.docker.then(|| p.db_inside()) });
     }
 
     /// Needs the network: `cargo test real_ -- --ignored`.

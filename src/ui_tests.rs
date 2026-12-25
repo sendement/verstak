@@ -670,6 +670,112 @@ fn real_notebook() {
 
 /// A whole project from the window, run and looked at. Needs the network.
 #[test]
+fn asks_of_docker() {
+    use crate::django::{Db, docker::State};
+    let mut t = start("asks-docker", "index.html");
+    t.key(C | Modifiers::SHIFT, Key::N);
+    t.wait_long(|h| h.state().ide.new.as_ref().is_some_and(|n| n.docker.is_some()));
+    let server = crate::t("Сервер", "Server");
+    let n = t.h.state_mut().ide.new.as_mut().unwrap();
+    (n.docker, n.plan.engine) = (Some(State::Missing), None);
+    n.plan.db = Db::Postgres;
+    t.h.step();
+    assert!(t.h.query_by_label("Dockerfile").is_none());
+    t.h.get_by_label_contains("compose.yaml").click();
+    t.h.step();
+    t.h.step();
+    t.shot("docker-missing");
+    assert!(t.h.state().ide.new.as_ref().unwrap().plan.docker);
+    assert!(t.h.query_by_label(State::Missing.words().0.as_str()).is_some());
+    // Nothing to run a database in: its server is asked for.
+    assert!(t.h.query_by_label(server).is_some());
+}
+
+/// VERSTAK_COMPOSE="uvx -q podman-compose", where there's no Docker;
+/// VERSTAK_TEST_DB=sqlite|mysql, else PostgreSQL.
+#[test]
+#[ignore]
+fn real_docker() {
+    if std::env::var_os("VERSTAK_COMPOSE").is_none() {
+        return;
+    }
+    use crate::django::Db;
+    let (db, port) = match std::env::var("VERSTAK_TEST_DB").as_deref() {
+        Ok("sqlite") => (Db::Sqlite, 8100),
+        Ok("mysql") => (Db::Mysql, 8200),
+        _ => (Db::Postgres, 8300),
+    };
+    let mut t = start(&format!("docker-{port}"), "index.html");
+    t.key(C | Modifiers::SHIFT, Key::N);
+    t.wait_long(|h| h.state().ide.new.as_ref().is_some_and(|n| !n.plan.python.is_empty() && n.docker.is_some()));
+    {
+        let p = &mut t.h.state_mut().ide.new.as_mut().unwrap().plan;
+        p.name = "shop".into();
+        p.admin_password = "secret-1".into();
+        p.python = "3.14".into();
+        (p.docker, p.db) = (true, db);
+    }
+    t.h.step();
+    t.h.step();
+    t.shot("docker-new");
+    t.h.get_by_label(crate::t("Создать проект", "Create the project")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().ide.new.as_ref().unwrap().job.as_ref().is_some_and(|j| j.done.is_some()));
+    t.shot("docker-made");
+    {
+        let j = t.h.state().ide.new.as_ref().unwrap().job.as_ref().unwrap();
+        assert_eq!(j.done, Some(true), "{}", j.lines.join("\n"));
+    }
+    t.h.get_by_label(crate::t("Открыть проект", "Open the project")).click();
+    t.h.step();
+    t.h.step();
+    t.h.state_mut().ide.no_window();
+    t.h.state_mut().ide.port = port.to_string();
+    let get = |u: &str| ureq::get(u).call().map(|mut r| r.body_mut().read_to_string().unwrap());
+    for docker in [true, true, false] {
+        t.h.state_mut().ide.in_docker = docker;
+        t.key(NO, Key::F5);
+        t.h.step();
+        // (The second time over a running one: a restart.)
+        t.wait_long(|h| h.state().ide.url.is_some() || h.state().ide.server.as_ref().is_some_and(|s| s.done.is_some()));
+        let lines = t.h.state().ide.server.as_ref().unwrap().lines.join("\n");
+        let url = t.h.state().ide.url.clone().unwrap_or_else(|| panic!("{lines}"));
+        assert_eq!(lines.contains("web"), docker, "{lines}");
+        // (The same database either way.)
+        assert!(get(&url).unwrap().contains("Проект работает"), "{lines}");
+        t.shot(if docker { "docker-site" } else { "docker-local" });
+    }
+    t.key(Modifiers::SHIFT, Key::F5);
+    t.wait_long(|h| !h.state().ide.running());
+    t.h.state_mut().ide.in_docker = true;
+    t.key(NO, Key::F5);
+    t.wait_long(|h| h.state().ide.url.is_some());
+    let url = t.h.state().ide.url.clone().unwrap();
+    t.key(Modifiers::SHIFT, Key::F5);
+    t.wait_long(|h| !h.state().ide.running());
+    assert!(get(&url).is_err(), "the container has stopped");
+    let v = std::env::var("VERSTAK_COMPOSE").unwrap();
+    let dir = t.dir.join("shop");
+    let sh = |line: &str, dir: &std::path::Path| std::process::Command::new("sh").args(["-c", line]).current_dir(dir).env("COMPOSE", &v).env("SITE_PORT", (port + 50).to_string()).status().unwrap().success();
+    assert!(sh(&format!("{v} down -v"), &dir));
+    // Another user: a clone, one command, no venv.
+    let to = t.dir.join("clone");
+    std::fs::create_dir_all(&to).unwrap();
+    assert!(sh("tar c --exclude=.venv --exclude=.env --exclude=db.sqlite3 . | tar x -C ../clone", &dir));
+    assert!(sh("python3 bootstrap.py --docker > log 2>&1 & echo", &to));
+    let url = format!("http://127.0.0.1:{}/admin/login/", port + 50);
+    let up = (0..180).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        get(&url).is_ok()
+    });
+    let log = std::fs::read_to_string(to.join("log")).unwrap();
+    assert!(sh(&format!("{v} down -v"), &to));
+    assert!(up && !to.join(".venv").exists(), "{log}");
+    // What the containers made is the user's own.
+    std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
+#[test]
 #[ignore]
 fn real_new_project() {
     let mut t = start("django", "index.html");

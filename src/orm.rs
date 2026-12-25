@@ -1298,7 +1298,9 @@ impl App {
         if apply
             && let Some((py, dir)) = self.project()
         {
-            self.task("migrate", vec![proc::Step::run("migrate", &dir, py, &["manage.py", "migrate"])], ctx);
+            let mut steps = self.db_first();
+            steps.push(proc::Step::run("migrate", &dir, py, &["manage.py", "migrate"]));
+            self.task("migrate", steps, ctx);
             close = true;
         }
         if !close {

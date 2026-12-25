@@ -57,6 +57,8 @@ pub struct Job {
     rx: Receiver<Msg>,
     pid: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
+    /// What ends it instead of a signal: containers don't go with `compose`.
+    pub end: Option<Step>,
 }
 
 const KEEP: usize = 20_000;
@@ -140,7 +142,7 @@ impl Job {
     fn from(title: String, steps: Vec<Step>, first: usize, lines: Vec<String>, ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
         let (pid, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
-        let job = Job { title, steps: steps.clone(), lines, at: first, done: None, rx, pid: pid.clone(), stop: stop.clone() };
+        let job = Job { title, steps: steps.clone(), lines, at: first, done: None, rx, pid: pid.clone(), stop: stop.clone(), end: None };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let mut ok = true;
@@ -186,9 +188,12 @@ impl Job {
         self.stop.store(true, Ordering::SeqCst);
         let pid = self.pid.clone();
         let was = pid.load(Ordering::SeqCst);
-        kill(was, false);
+        let wait = if self.ended_by_step() { 30 } else { 3 };
+        if wait == 3 {
+            kill(was, false);
+        }
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            std::thread::sleep(std::time::Duration::from_secs(wait));
             if was != 0 && pid.load(Ordering::SeqCst) == was {
                 kill(was, true);
             }
@@ -196,9 +201,24 @@ impl Job {
     }
 }
 
+impl Job {
+    /// Asked to end in its own way.
+    fn ended_by_step(&self) -> bool {
+        let Some(Step { dir, what: What::Run { program, args, env }, .. }) = &self.end else { return false };
+        let mut c = command(program, dir);
+        c.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdout(Stdio::null()).stderr(Stdio::null());
+        // (It outlives this window, when that's what's closing.)
+        os::group(&mut c);
+        c.spawn().map(|mut c| std::thread::spawn(move || c.wait())).is_ok()
+    }
+}
+
 impl Drop for Job {
     fn drop(&mut self) {
-        kill(self.pid.load(Ordering::SeqCst), false);
+        let pid = self.pid.load(Ordering::SeqCst);
+        if pid == 0 || !self.ended_by_step() {
+            kill(pid, false);
+        }
     }
 }
 
