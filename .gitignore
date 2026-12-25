@@ -1,1 +1,3 @@
-target
+/target
+/packaging/arch/*
+!/packaging/arch/PKGBUILD

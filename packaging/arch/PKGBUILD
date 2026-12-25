@@ -1,0 +1,57 @@
+# Maintainer: Sendem <18467008+sendement@users.noreply.github.com>
+pkgname=verstak
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="IDE for web development with Django"
+arch=('x86_64')
+url="https://github.com/sendement/verstak"
+license=('MIT')
+depends=(
+  'gcc-libs'
+  'glibc'
+  'uv'               # Python versions, venvs, packages
+  # loaded at runtime by winit/glow
+  'libxkbcommon'
+  'wayland'
+  'libglvnd'
+  'fontconfig'
+  'hicolor-icon-theme'
+)
+optdepends=(
+  'git: a repository for a new project'
+  'nodejs: hints for HTML, CSS and JSON (else downloaded)'
+  'docker: projects in containers'
+  'docker-compose: projects in containers'
+  'podman-compose: projects in containers, with Podman'
+  'mariadb-libs: MySQL projects'
+  'chromium: the site in a window of its own'
+)
+makedepends=('cargo')
+# Rust links with lld here; GCC LTO objects from C build scripts break that.
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  # Keep the registry inside $srcdir so --remap-path-prefix hides it.
+  export CARGO_HOME="$srcdir/cargo-home"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export CARGO_HOME="$srcdir/cargo-home"
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build"
+  export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$srcdir=/build"
+  cargo build --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/verstak "$pkgdir/usr/bin/verstak"
+  install -Dm644 packaging/verstak.desktop "$pkgdir/usr/share/applications/verstak.desktop"
+  install -Dm644 packaging/verstak.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/verstak.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Verstak
+GenericName=Django IDE
+GenericName[ru]=Среда для Django
+Comment=IDE for web development with Django
+Comment[ru]=Среда для веб-разработки на Django
+Exec=verstak %F
+Icon=verstak
+Terminal=false
+Categories=Development;IDE;WebDevelopment;
+Keywords=django;python;web;html;css;editor;code;
+StartupWMClass=verstak

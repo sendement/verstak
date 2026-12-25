@@ -1,6 +1,20 @@
 # Verstak
 
-An IDE for web development with Django: Rust, egui, tree-sitter. MIT; icons from [Lucide](https://lucide.dev) (ISC).
+An IDE for web development with Django: Rust, egui, tree-sitter. MIT; icons from [Lucide](https://lucide.dev) (ISC). In English and Russian, by the system's language.
+
+![Hints for a model's fields](docs/screenshot.png)
+
+## Install
+
+From [Releases](https://github.com/sendement/verstak/releases):
+
+- Arch Linux and its kin: `sudo pacman -U verstak-*-x86_64.pkg.tar.zst`
+- Windows: unpack the .zip, start `verstak.exe`
+- macOS: the .dmg, for Apple silicon and Intel. It isn't notarized: after copying it to Applications, `xattr -dr com.apple.quarantine /Applications/verstak.app`
+
+New projects need [uv](https://docs.astral.sh/uv/). Windows and macOS builds pass the tests without a window; nobody has worked in them yet, reports are welcome.
+
+## What it does
 
 - Python, HTML, CSS, JavaScript, TypeScript, JSX/TSX and JSON in colour, scripts and styles inside HTML (and .vue, .svelte) too
 - many carets, Emmet on Tab, brackets and tags closing themselves
@@ -12,6 +26,8 @@ An IDE for web development with Django: Rust, egui, tree-sitter. MIT; icons from
 - go to the definition (F12, Ctrl+click) and back (Ctrl+Alt+←), uses (Shift+F12), rename everywhere (F2), fixes (Alt+Enter), format (Alt+Shift+F, or on every save)
 
 These come from language servers: [ty](https://github.com/astral-sh/ty) and [ruff](https://github.com/astral-sh/ruff) with [django-stubs](https://github.com/typeddjango/django-stubs) for Python, TypeScript's own, VS Code's for HTML, CSS and JSON. Verstak offers to install them (about 55 MB, 60 more when there's no Node.js) into a folder of its own; nothing is added to the project. Models, page names, templates, static files and template tags it reads from the project itself: lookups in `filter(…)`, `related_name`s, `{% url %}`, `{% include %}`, `{{ article. }}`.
+
+From the source:
 
 ```
 cargo run --release -- path/to/project
@@ -30,8 +46,6 @@ cargo run --release -- path/to/project
 - models (Ctrl+Shift+M): a diagram, forms that write models.py, rows changed by a double click, queries by hand or from lists with their SQL; a query that changes data is a trial until told otherwise; migrations with their questions and SQL
 - notebooks (Ctrl+Alt+N, any .ipynb): cells of Python and Markdown in the project's own Python with its models at hand; querysets and pandas tables as tables, matplotlib pictures, the SQL of every cell. Ctrl+Enter runs a cell, Shift+Enter goes on to the next. Changes to the database are real, as in `manage.py shell`. Not there: Jupyter's widgets, `%` commands, input()
 - a release (Ctrl+Shift+R): asks for the host, makes one archive for nginx or Apache that installs itself on a Linux server (`install.sh`: gunicorn, systemd, the database, Let's Encrypt, updates with a way back) or starts in containers (`docker.sh`)
-
-Needs [uv](https://docs.astral.sh/uv/).
 
 ## Windows and macOS
 

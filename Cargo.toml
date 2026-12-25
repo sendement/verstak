@@ -3,7 +3,7 @@ name = "verstak"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Code editor for web development"
+description = "IDE for web development with Django"
 
 [dependencies]
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }

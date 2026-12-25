@@ -1,0 +1,4 @@
+[env]
+# The library is built in: a system's own one, where there is such, isn't
+# on other computers.
+AWS_LC_SYS_USE_SYSTEM = "0"

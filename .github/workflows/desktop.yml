@@ -12,8 +12,8 @@ on:
   workflow_dispatch:
     inputs:
       mac:
-        description: The Mac to build on (macos-15-intel when Apple silicon ones are all taken)
-        default: macos-latest
+        description: "The Mac to build on (or macos-latest: Apple silicon, faster, often all taken)"
+        default: macos-15-intel
 
 permissions:
   contents: read
@@ -45,7 +45,7 @@ jobs:
           path: ${{ env.PKG }}
 
   macos:
-    runs-on: ${{ inputs.mac || 'macos-latest' }}
+    runs-on: ${{ inputs.mac || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
