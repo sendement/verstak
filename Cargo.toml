@@ -31,6 +31,9 @@ vt100 = "0.18.1"
 getrandom = "0.3"
 ureq = { version = "3", features = ["json"] }
 anyhow = "1.0.105"
+idna = "1"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }

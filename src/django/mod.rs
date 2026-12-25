@@ -1,6 +1,8 @@
 //! Django projects: made anew (venv, packages, database, a site that works
 //! at once), found in a folder, their packages.
 
+pub mod release;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 

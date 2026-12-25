@@ -260,6 +260,32 @@ fn big_files_stay_quick() {
     }
 }
 
+/// The questions of a release: the address is always asked for.
+#[test]
+fn release_asks_for_the_host() {
+    let mut t = start("release", "index.html");
+    let d = t.dir.join("site");
+    std::fs::create_dir_all(d.join(".venv/bin")).unwrap();
+    std::fs::write(d.join(".venv/bin/python"), "").unwrap();
+    std::fs::write(d.join("manage.py"), "").unwrap();
+    t.h.state_mut().open_for_test(&d);
+    t.key(C | Modifiers::SHIFT, Key::R);
+    t.h.step();
+    let build = crate::t("Собрать", "Build");
+    t.h.get_by_label(build).click();
+    t.h.step();
+    t.h.step();
+    assert!(t.h.state().ide.release.as_ref().unwrap().job.is_none(), "not without an address");
+    t.text("Shop.example.com");
+    t.h.step();
+    let r = &t.h.state().ide.release.as_ref().unwrap().r;
+    assert_eq!((r.hosts.as_str(), r.wrong()), ("Shop.example.com", None));
+    for _ in 0..5 {
+        t.h.step();
+    }
+    t.shot("release");
+}
+
 /// Models looked at, asked, changed; migrations made. Needs the network.
 #[test]
 #[ignore]
@@ -381,6 +407,23 @@ fn real_orm() {
     assert_eq!(t.h.state().ide.task.as_ref().unwrap().done, Some(true));
     let a = ask(&mut t, "Tag.objects.count(), Article.objects.filter(views=0).count()");
     assert_eq!(a.rows.len(), 2, "{:?}", a.error);
+    // And its release.
+    t.key(C | Modifiers::SHIFT, Key::R);
+    t.h.step();
+    t.h.step();
+    t.text("shop.example.com");
+    for _ in 0..5 {
+        t.h.step();
+    }
+    t.h.get_by_label(crate::t("Собрать", "Build")).click();
+    t.wait_long(|h| h.state().ide.release.as_ref().unwrap().job.as_ref().is_some_and(|j| j.done.is_some()));
+    let j = t.h.state().ide.release.as_ref().unwrap().job.as_ref().unwrap();
+    assert_eq!(j.done, Some(true), "{}", j.lines.join("\n"));
+    for _ in 0..5 {
+        t.h.step();
+    }
+    t.shot("release-done");
+    assert!(dir.join("release/shop.tar.gz").is_file());
 }
 
 /// A whole project from the window, run and looked at. Needs the network.

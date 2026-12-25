@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 pub mod ide;
 #[path = "orm.rs"]
 pub mod orm;
+#[path = "release_ui.rs"]
+pub mod release_ui;
 
 use crate::actions::{Ed, Find, indent_of, pattern};
 use crate::buffer::{Buffer, Caret};
@@ -496,6 +498,7 @@ impl App {
             Cmd::Site => self.open_site(ctx),
             Cmd::Terminal => self.toggle_terminal(ctx),
             Cmd::Models => self.open_models(ctx),
+            Cmd::Release => self.open_release(),
             Cmd::Act(a) => {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.ed().act(a);
@@ -595,7 +598,7 @@ impl App {
         let ed_id = |d: &Doc| Id::new(("text", d.id));
         self.ide_news(&ctx);
         self.orm_news(&ctx);
-        let blocked = self.ask.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.ide.orm.dialog();
+        let blocked = self.ask.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.ide.release.is_some() || self.ide.orm.dialog();
         if !blocked {
             let in_text = self.docs.get(self.active).is_some_and(|d| ctx.memory(|m| m.has_focus(ed_id(d))));
             let focus = if in_text {
@@ -654,6 +657,7 @@ impl App {
         });
         self.new_ui(&ctx);
         self.orm_dialogs(&ctx);
+        self.release_ui(&ctx);
         self.palette_ui(&ctx);
         self.ask_ui(&ctx);
         if let Some((text, when)) = &self.note {

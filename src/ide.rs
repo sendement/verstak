@@ -51,6 +51,7 @@ pub struct Ide {
     install: String,
     pub new: Option<New>,
     pub orm: orm::Orm,
+    pub release: Option<release_ui::Making>,
 }
 
 impl Default for Ide {
@@ -76,6 +77,7 @@ impl Default for Ide {
             install: String::new(),
             new: None,
             orm: orm::Orm::default(),
+            release: None,
         }
     }
 }
@@ -381,6 +383,9 @@ impl App {
                 ui.add_space(8.0);
                 if ui.button(t("Модели и запросы (ORM)", "Models and queries (ORM)")).on_hover_text("Ctrl+Shift+M").clicked() {
                     cmd = Some(Cmd::Models);
+                }
+                if ui.button(t("Собрать релиз…", "Build a release…")).on_hover_text(t("Архив для сервера: nginx или Apache", "An archive for a server: nginx or Apache")).clicked() {
+                    cmd = Some(Cmd::Release);
                 }
                 ui.add_space(8.0);
                 self.manage_ui(ui, &dir, &py);
@@ -792,18 +797,7 @@ impl New {
     /// True: it's over with.
     fn progress(&mut self, ui: &mut Ui, high: f32, s: &Scheme) -> bool {
         let Some(j) = &self.job else { return false };
-        for (k, step) in j.steps.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                match (k.cmp(&j.at), j.done) {
-                    (std::cmp::Ordering::Equal, None) => _ = ui.put(r, egui::Spinner::new().size(13.0)),
-                    (std::cmp::Ordering::Equal, Some(false)) => _ = ui.painter().circle_filled(r.center(), 5.0, RED),
-                    (std::cmp::Ordering::Greater, _) => _ = ui.painter().circle_stroke(r.center(), 4.5, Stroke::new(1.0, c(s.weak))),
-                    _ => _ = ui.painter().circle_filled(r.center(), 5.0, GREEN),
-                }
-                if k <= j.at { ui.label(&step.title) } else { ui.weak(&step.title) };
-            });
-        }
+        steps(ui, j, s);
         ui.add_space(6.0);
         let left = (high - j.steps.len() as f32 * 24.0).clamp(80.0, 260.0);
         egui::Frame::new().fill(c(s.field)).inner_margin(6.0).show(ui, |ui| {
@@ -836,8 +830,24 @@ impl New {
     }
 }
 
+/// The steps and where it is among them.
+pub fn steps(ui: &mut Ui, j: &Job, s: &Scheme) {
+    for (k, step) in j.steps.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            match (k.cmp(&j.at), j.done) {
+                (std::cmp::Ordering::Equal, None) => _ = ui.put(r, egui::Spinner::new().size(13.0)),
+                (std::cmp::Ordering::Equal, Some(false)) => _ = ui.painter().circle_filled(r.center(), 5.0, RED),
+                (std::cmp::Ordering::Greater, _) => _ = ui.painter().circle_stroke(r.center(), 4.5, Stroke::new(1.0, c(s.weak))),
+                _ => _ = ui.painter().circle_filled(r.center(), 5.0, GREEN),
+            }
+            if k <= j.at { ui.label(&step.title) } else { ui.weak(&step.title) };
+        });
+    }
+}
+
 /// Lines of output; a place in a file (a traceback's) opens on a click.
-fn log(ui: &mut Ui, lines: &[String], size: f32, s: &Scheme) -> Option<(PathBuf, usize)> {
+pub fn log(ui: &mut Ui, lines: &[String], size: f32, s: &Scheme) -> Option<(PathBuf, usize)> {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r#"File "([^"<>]+)", line (\d+)"#).unwrap());
     let font = FontId::monospace(size);

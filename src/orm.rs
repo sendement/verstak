@@ -1431,6 +1431,7 @@ impl Orm {
     }
 
     fn details(&mut self, ui: &mut Ui, s: &Scheme, go: &mut Option<Go>) {
+        ui.set_min_width(ui.available_width());
         let Some(m) = self.model() else { return };
         ui.horizontal(|ui| {
             ui.heading(&m.name);
@@ -1452,7 +1453,7 @@ impl Orm {
         ui.add_space(6.0);
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            egui::Grid::new("orm-fields").num_columns(3).striped(true).spacing([10.0, 5.0]).show(ui, |ui| {
+            egui::Grid::new(("orm-fields", &m.label)).num_columns(3).striped(true).spacing([10.0, 5.0]).show(ui, |ui| {
                 for f in &m.fields {
                     let mut tip = f.column.clone();
                     for (on, w) in [(f.pk, "primary key"), (f.unique && !f.pk, "unique"), (f.null, "null")] {

@@ -21,6 +21,9 @@ cargo run --release -- path/to/project
 - packages: install, upgrade, remove
 - a terminal with the venv switched on (F4)
 
+- models (Ctrl+Shift+M): a diagram, forms that write models.py, rows changed by a double click, queries by hand or from lists with their SQL; a query that changes data is a trial until told otherwise; migrations with their questions and SQL
+- a release (Ctrl+Shift+R): asks for the host, makes one archive for nginx or Apache that installs itself on a Linux server (`install.sh`: gunicorn, systemd, the database, Let's Encrypt, updates with a way back) or starts in containers (`docker.sh`)
+
 Needs [uv](https://docs.astral.sh/uv/).
 
 ## Tests
@@ -29,7 +32,5 @@ Needs [uv](https://docs.astral.sh/uv/).
 
 ## Plans
 
-1. ORM: models as a diagram and a form, queries with their SQL and results
-2. A release: nginx or Apache, gunicorn, asks for the host
-3. Language servers: completion, errors, go to definition
-4. The look
+1. Language servers: completion, errors, go to definition
+2. The look
