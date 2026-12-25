@@ -76,6 +76,8 @@ struct Item {
 
 pub struct Popup {
     key: u64,
+    /// The caret's place it's for.
+    at: usize,
     start: usize,
     items: Vec<Item>,
     /// Those that fit what's typed, best first.
@@ -116,6 +118,15 @@ pub struct Choices {
     title: String,
     rows: Vec<(String, String, Do)>,
     sel: usize,
+    keys: Keys,
+}
+
+/// What was pressed for the list in this frame.
+#[derive(Default)]
+struct Keys {
+    by: isize,
+    enter: bool,
+    esc: bool,
 }
 
 enum Want {
@@ -695,10 +706,20 @@ impl App {
         };
         let none = Modifiers::NONE;
         if self.assist.choices.is_some() {
+            self.assist.popup = None;
             return;
+        }
+        // (Moved by a command, not by typing: the list was for another place.)
+        let at = self.assist.was.2;
+        if self.assist.popup.as_ref().is_some_and(|p| p.at != at) {
+            self.assist.popup = None;
         }
         let shown = self.assist.popup.as_ref().is_some_and(|p| !p.fit.is_empty() && p.key == key);
         if !shown {
+            // (One still awaited isn't wanted any more either.)
+            if ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+                self.assist.popup = None;
+            }
             if (self.assist.sign.is_some() || self.assist.hover.is_some()) && ctx.input_mut(|i| i.consume_key(none, Key::Escape)) {
                 (self.assist.sign, self.assist.hover) = (None, None);
             }
@@ -784,9 +805,12 @@ impl App {
             items.push(Item { sort: format!("{i:04}"), filter: x.label.clone(), start: at - typed.min(at), snippet: !x.insert.is_empty(), label: x.label, sign: x.sign, detail: x.detail, about: String::new(), insert: x.insert, tail: x.tail, rank: x.rank, raw: None, asked: false });
         }
         start = items.iter().map(|i| i.start).fold(start, usize::min);
-        let mut p = Popup { key: h.key, start, items, fit: Vec::new(), sel: 0, moved: false, part: false, waits: false, own: 0, before };
+        let mut p = Popup { key: h.key, at, start, items, fit: Vec::new(), sel: 0, moved: false, part: false, waits: false, own: 0, before };
         p.own = p.items.len();
-        let place = |e: Enc| e.place(&b.rope, at, h.lead);
+        // (After a dot all there is is asked for, whatever is typed of it: what
+        // has been left out can't be told from what isn't there.)
+        let ask_at = if h.lang == Lang::Python && b.before(start) == Some('.') { start } else { at };
+        let place = |e: Enc| e.place(&b.rope, ask_at, h.lead);
         if !only && (!in_words || by_hand) && let Some(k) = kinds(h.lang).first().copied().filter(|k| self.assist.caps(*k).is_some_and(|c| c.complete)) {
             let caps = self.assist.caps(k).unwrap();
             let how = match sign.filter(|c| caps.triggers.contains(c)) {
@@ -813,17 +837,17 @@ impl App {
         let facts = self.assist.facts.clone();
         let b = self.docs[h.doc].text();
         p.waits = false;
+        let had = p.fit.get(p.sel).filter(|_| p.moved).map(|i| p.items[*i].label.clone());
         p.items.truncate(p.own);
-        p.part = r["isIncomplete"] == json!(true);
         let list = if r.is_array() { r.as_array() } else { r["items"].as_array() };
         let list = list.map(Vec::as_slice).unwrap_or_default();
         let known: HashSet<&str> = list.iter().filter_map(|v| v["label"].as_str()).collect();
-        let had = p.fit.get(p.sel).filter(|_| p.moved).map(|i| p.items[*i].label.clone());
         let mut at = b.caret().head;
         while b.before(at).is_some_and(|c| word(c, h.lang)) {
             at -= 1;
         }
         let object = known.contains("DoesNotExist");
+        p.part = r["isIncomplete"] == json!(true) && !(h.lang == Lang::Python && b.before(at) == Some('.'));
         if h.lang == Lang::Python && b.before(at) == Some('.') {
             for (i, x) in scan::members(&p.before, &known, &facts).into_iter().enumerate() {
                 p.items.push(Item { sort: format!("{i:04}"), filter: x.label.clone(), start: at, label: x.label, sign: x.sign, detail: x.detail, about: String::new(), insert: String::new(), snippet: false, tail: 0, rank: 1, raw: None, asked: false });
@@ -836,7 +860,9 @@ impl App {
             let range = if edit["range"].is_object() { &edit["range"] } else { &edit["insert"] };
             let start = enc.at(&b.rope, &range["start"], h.lead).filter(|s| *s <= at).unwrap_or(at);
             let insert = edit["newText"].as_str().or(v["insertText"].as_str()).unwrap_or("");
-            let detail = v["detail"].as_str().or(v["labelDetails"]["description"].as_str()).unwrap_or("");
+            let detail = v["detail"].as_str().or(v["labelDetails"]["description"].as_str()).unwrap_or("").trim_start_matches("bound method ");
+            // (`Manager[Author, …].get(pk: int)`: from the name on.)
+            let detail = detail.split_once(&format!(".{label}(")).map_or(detail.to_string(), |d| format!("({}", d.1));
             let rank = match label {
                 l if l.starts_with("__") => 9,
                 l if fields.contains(l) => 0,
@@ -850,7 +876,7 @@ impl App {
             p.items.push(Item {
                 label: label.trim().into(),
                 sign: if rank == 0 || (rank == 1 && object) { 'f' } else { sign(v["kind"].as_u64().unwrap_or(0)) },
-                detail: detail.trim_start_matches("bound method ").lines().next().unwrap_or("").into(),
+                detail: detail.lines().next().unwrap_or("").into(),
                 about: doc_text(&v["documentation"]),
                 insert: insert.into(),
                 snippet: v["insertTextFormat"] == json!(2),
@@ -938,6 +964,7 @@ impl App {
         let mut anew = None;
         if let Some(p) = &mut self.assist.popup {
             let gone = p.key != h.key || !one || at < p.start || (!changed && same && at != at0);
+            p.at = at;
             let broke = !gone && changed && !b.rope.slice(p.start..at).chars().all(|c| word(c, h.lang) || p.items.iter().any(|i| i.filter.contains(c)));
             if gone || broke {
                 self.assist.popup = None;
@@ -1310,7 +1337,7 @@ impl App {
         }
         let root = self.folder.clone().unwrap_or_default();
         let rows = v.into_iter().map(|(p, at, e)| (p.strip_prefix(&root).unwrap_or(&p).to_string_lossy().into_owned(), format!("{}", at["line"].as_u64().unwrap_or(0) + 1), Do::Go(p, at, e))).collect();
-        self.assist.choices = Some(Choices { title: t("Определения", "Definitions").into(), rows, sel: 0 });
+        self.assist.choices = Some(Choices { title: t("Определения", "Definitions").into(), rows, sel: 0, keys: Keys::default() });
     }
 
     fn go_to(&mut self, p: &Path, at: &Value, e: Enc) {
@@ -1521,7 +1548,7 @@ impl App {
                 self.assist.fixes_left = self.assist.fixes_left.saturating_sub(1);
                 let rows: Vec<_> = r.as_array().into_iter().flatten().filter(|a| a["disabled"].is_null()).filter_map(|a| Some((a["title"].as_str()?.to_string(), if kinds(Lang::Python).contains(&kind) { kind.name().split(' ').next().unwrap_or("").to_string() } else { String::new() }, Do::Fix(kind, a.clone())))).collect();
                 if !rows.is_empty() {
-                    let c = self.assist.choices.get_or_insert_with(|| Choices { title: t("Исправления", "Fixes").into(), rows: Vec::new(), sel: 0 });
+                    let c = self.assist.choices.get_or_insert_with(|| Choices { title: t("Исправления", "Fixes").into(), rows: Vec::new(), sel: 0, keys: Keys::default() });
                     c.rows.extend(rows);
                 } else if self.assist.fixes_left == 0 && self.assist.choices.is_none() {
                     self.say(t("Здесь исправлять нечего", "Nothing to fix here"));
@@ -1630,11 +1657,27 @@ impl App {
         self.side = Some(Side::Search);
     }
 
+    /// The list's keys, before the text under it is drawn: else Enter would
+    /// break the line too, and the fix would land in a text that has moved.
+    pub(super) fn choices_keys(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.assist.choices else { return };
+        // (Typed on: the text isn't the one the list is for.)
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut))) {
+            self.assist.choices = None;
+            return;
+        }
+        let none = Modifiers::NONE;
+        p.keys = ctx.input_mut(|i| Keys {
+            by: i.count_and_consume_key(none, Key::ArrowDown) as isize - i.count_and_consume_key(none, Key::ArrowUp) as isize,
+            enter: i.consume_key(none, Key::Enter),
+            esc: i.consume_key(none, Key::Escape),
+        });
+    }
+
     pub(super) fn choices_ui(&mut self, ctx: &egui::Context) {
         let Some(mut p) = self.assist.choices.take() else { return };
-        let (up, down, enter, esc) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
-        let n = p.rows.len();
-        p.sel = (p.sel + n + down as usize - up as usize) % n;
+        let Keys { by, enter, esc } = std::mem::take(&mut p.keys);
+        p.sel = (p.sel as isize + by).rem_euclid(p.rows.len() as isize) as usize;
         let mut hit = enter.then_some(p.sel);
         let s = self.scheme();
         let width = 620f32.min(ctx.content_rect().width() - 40.0);
@@ -1649,7 +1692,7 @@ impl App {
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
                         if i == p.sel {
                             ui.painter().rect_filled(r, 4.0, c(s.select));
-                            if up || down {
+                            if by != 0 {
                                 resp.scroll_to_me(None);
                             }
                         } else if resp.hovered() {
@@ -1717,7 +1760,11 @@ impl App {
         all.extend(STUBS);
         steps.push(Step::run("Django", &d, uv, &all));
         steps.push(Step::run("HTML, CSS, JavaScript, TypeScript", &d.join("web"), npm.unwrap_or(exe(&py, "npm")), &["install", "--no-audit", "--no-fund", "--ignore-scripts"]));
-        steps.push(Step::make(t("Готово", "Done"), move || std::fs::write(&mark, pins()).map_err(|e| e.to_string())));
+        steps.push(Step::make(t("Готово", "Done"), move || {
+            // (Of no use here, and it would be offered in `import`.)
+            let _ = std::fs::remove_dir_all(mark.with_file_name("stubs").join("mypy_django_plugin"));
+            std::fs::write(&mark, pins()).map_err(|e| e.to_string())
+        }));
         // (The steps run in the folder: it must be there before.)
         let _ = std::fs::create_dir_all(d.join("web"));
         self.task(t("Подсказки и проверка кода", "Code hints and checks"), steps, ctx);
@@ -1731,7 +1778,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            ui.label(t("Подсказки и проверка ошибок ещё не установлены (около 45 МБ из интернета).", "Code hints and checks aren't installed yet (about 45 MB from the internet)."));
+            ui.label(t("Подсказки и проверка ошибок ещё не установлены (около 55 МБ из интернета).", "Code hints and checks aren't installed yet (about 55 MB from the internet)."));
             if ui.button(t("Установить", "Install")).clicked() {
                 self.set_up(&ctx);
             }
@@ -1814,7 +1861,7 @@ impl App {
         if hit {
             let p = d.path.clone().unwrap_or_default();
             let rows = all.iter().map(|(r, w)| (w.text.lines().next().unwrap_or("").to_string(), format!("{}  {}", w.code, d.b.line_of(r.start) + 1), Do::Go(p.clone(), Enc::Utf32.place(&d.b.rope, r.start, 0), Enc::Utf32))).collect();
-            self.assist.choices = Some(Choices { title: t("Что не так", "What's wrong").into(), rows, sel: 0 });
+            self.assist.choices = Some(Choices { title: t("Что не так", "What's wrong").into(), rows, sel: 0, keys: Keys::default() });
         }
     }
 }

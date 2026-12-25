@@ -738,6 +738,9 @@ impl App {
         self.notebook_news();
         self.orm_news(&ctx);
         self.assist_news(&ctx);
+        if self.ask.is_none() && self.palette.is_none() {
+            self.choices_keys(&ctx);
+        }
         let blocked = self.ask.is_some() || self.assist.choices.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.ide.release.is_some() || self.ide.orm.dialog();
         if !blocked {
             let in_text = self.docs.get(self.active).is_some_and(|d| ctx.memory(|m| m.has_focus(ed_id(d))));

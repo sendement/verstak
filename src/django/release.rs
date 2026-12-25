@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::python_in;
 use crate::proc::{Step, command, output};
 use crate::t;
 
@@ -417,7 +416,7 @@ fn walk(dir: &Path, but: &[String], tidy: bool) -> Vec<(PathBuf, String)> {
         }
         let is_dir = e.file_type().is_some_and(|t| t.is_dir());
         if is_dir {
-            return !but.contains(&rel) && rel != "release" && !matches!(&*n, "node_modules" | ".venv" | ".idea" | ".vscode" | ".pytest_cache" | ".ruff_cache" | ".mypy_cache" | ".tox") && !python_in(e.path()).exists();
+            return !but.contains(&rel) && rel != "release" && !matches!(&*n, "node_modules" | ".venv" | ".idea" | ".vscode" | ".pytest_cache" | ".ruff_cache" | ".mypy_cache" | ".tox") && !["bin/python", "Scripts/python.exe"].iter().any(|p| e.path().join(p).exists());
         }
         let secret = n.starts_with(".env") || n.ends_with(".pem") || n.ends_with(".key");
         let base = [".sqlite3", ".sqlite3-journal", ".sqlite3-wal", ".sqlite3-shm", ".sqlite", ".db", ".pyc"].iter().any(|x| n.ends_with(x));
@@ -510,7 +509,7 @@ mod tests {
         let Ok(v) = std::env::var("VERSTAK_TEST_RELEASE") else { return };
         let v: Vec<&str> = v.split(':').collect();
         let dir = PathBuf::from(v[0]);
-        let r = Release { python: python_in(&dir.join(".venv")), dir, name: "shop".into(), web: if v[2] == "apache" { Web::Apache } else { Web::Nginx }, port: v[3].into(), hosts: v[4].into(), https: v.contains(&"https"), data: v.contains(&"data"), ..Default::default() };
+        let r = Release { python: crate::django::python_in(&dir.join(".venv")), dir, name: "shop".into(), web: if v[2] == "apache" { Web::Apache } else { Web::Nginx }, port: v[3].into(), hosts: v[4].into(), https: v.contains(&"https"), data: v.contains(&"data"), ..Default::default() };
         assert_eq!(r.wrong(), None);
         r.build().unwrap();
         std::fs::rename(r.file(), v[1]).unwrap();

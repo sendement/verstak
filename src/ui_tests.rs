@@ -102,7 +102,7 @@ impl T {
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
         self.shot("stuck");
-        panic!("waited too long");
+        panic!("waited too long\n{}", self.body());
     }
     fn shot(&mut self, name: &str) {
         self.h.step();
@@ -829,6 +829,16 @@ fn real_code() {
     t.shot("code-members");
     t.key(NO, Key::ArrowUp);
     t.text("artic");
+    // (By hand in the middle of the word: the same.)
+    t.key(NO, Key::Escape);
+    assert!(hints(&t).is_empty());
+    t.key(C, Key::Space);
+    t.wait(|h| h.state().assist.labels().first().is_some_and(|l| l == "articles"));
+    for _ in 0..30 {
+        t.h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(hints(&t)[0], "articles");
     t.key(NO, Key::Enter);
     t.text(".fil");
     t.wait(|h| h.state().assist.labels().first().is_some_and(|l| l == "filter"));
@@ -844,7 +854,9 @@ fn real_code() {
     t.key(NO, Key::Escape);
     t.wait_long(|h| wrong(h).iter().any(|c| c == "missing-attribute"));
     assert_eq!(wrong(&t.h), ["missing-attribute"], "`who.articles` isn't one of them");
-    t.text("e\n    import os");
+    t.text("e");
+    let clean = t.body();
+    t.text("\n    import os");
     t.key(NO, Key::Escape);
     t.wait_long(|h| wrong(h) == ["F401"]);
     t.key(NO, Key::F8);
@@ -858,7 +870,7 @@ fn real_code() {
     t.shot("code-fixes");
     t.key(NO, Key::Enter);
     t.wait_long(|h| wrong(h).is_empty());
-    assert!(!t.body().contains("import os"), "{}", t.body());
+    assert_eq!(t.body(), clean, "the line is gone, the rest is as it was");
     // Formatted on saving, then saved.
     t.h.state_mut().settings.format_on_save = true;
     t.key(C, Key::End);
@@ -926,6 +938,6 @@ fn real_code() {
     let end = t.dir.clone();
     drop(t);
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let left = std::process::Command::new("pgrep").args(["-f", "ty server"]).output().unwrap();
+    let left = std::process::Command::new("pgrep").args(["-P", &std::process::id().to_string(), "-l"]).output().unwrap();
     assert!(left.stdout.is_empty(), "{} {}", end.display(), String::from_utf8_lossy(&left.stdout));
 }

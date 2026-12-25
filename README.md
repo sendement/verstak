@@ -8,6 +8,10 @@ An IDE for web development with Django: Rust, egui, tree-sitter. MIT; icons from
 - files of the project, quick open (Ctrl+P), commands (Ctrl+Shift+P), find and replace, search through the project
 - workspaces: coloured tabs over the sheet, each with files of its own in the row below; drag them, double-click for a name and a colour (Ctrl+Alt+PgUp / PgDn); all comes back on the next start
 - files changed on the disk are noticed
+- hints while typing (Ctrl+Space by hand), problems underlined (F8: the next one), what a thing is under the pointer
+- go to the definition (F12, Ctrl+click) and back (Ctrl+Alt+←), uses (Shift+F12), rename everywhere (F2), fixes (Alt+Enter), format (Alt+Shift+F, or on every save)
+
+These come from language servers: [ty](https://github.com/astral-sh/ty) and [ruff](https://github.com/astral-sh/ruff) with [django-stubs](https://github.com/typeddjango/django-stubs) for Python, TypeScript's own, VS Code's for HTML, CSS and JSON. Verstak offers to install them (about 55 MB, 60 more when there's no Node.js) into a folder of its own; nothing is added to the project. Models, page names, templates, static files and template tags it reads from the project itself: lookups in `filter(…)`, `related_name`s, `{% url %}`, `{% include %}`, `{{ article. }}`.
 
 ```
 cargo run --release -- path/to/project
@@ -28,11 +32,15 @@ cargo run --release -- path/to/project
 
 Needs [uv](https://docs.astral.sh/uv/).
 
+## Windows and macOS
+
+`.github/workflows/desktop.yml` builds a .zip for Windows and a .dmg for macOS on every `v*` tag. From Linux: `cargo build --target x86_64-pc-windows-gnu`. Releases are made for Linux servers from any system.
+
 ## Tests
 
-`cargo test`; with the network `cargo test real_ -- --ignored` (VERSTAK_TEST_PG=port:user:password for PostgreSQL). VERSTAK_SHOT_DIR: where pictures of the window go.
+`./test.sh` (every window test in a process of its own; `--real`: with the network too) or `cargo test`; with the network `cargo test real_ -- --ignored` (VERSTAK_TEST_PG=port:user:password for PostgreSQL). VERSTAK_SHOT_DIR: where pictures of the window go.
 
 ## Plans
 
-1. Language servers: completion, errors, go to definition
+1. Git: changes, commits, branches; a debugger; Django's tests from the editor
 2. Settings in a window (now `~/.config/verstak/settings.json`)

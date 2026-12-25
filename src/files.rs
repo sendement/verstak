@@ -167,7 +167,7 @@ mod tests {
         let hits: Vec<Hit> = search(d.clone(), Regex::new("needle").unwrap(), Default::default(), Default::default()).iter().flatten().collect();
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert_eq!((hits[0].line, hits[0].from, hits[0].to), (1, 4, 10));
-        assert_eq!(all(d.clone(), Default::default()).recv().unwrap(), [".gitignore", "bin", "src/a.js"]);
+        assert_eq!(all(d.clone(), Default::default()).recv().unwrap(), [".gitignore", "bin", if cfg!(windows) { "src\\a.js" } else { "src/a.js" }]);
         assert!(list(&d)[0].dir);
         std::fs::remove_dir_all(&d).unwrap();
     }
