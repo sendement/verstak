@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
 
+use crate::os;
+pub use crate::os::{find, kill};
+
 #[derive(Clone)]
 pub enum What {
     Run { program: PathBuf, args: Vec<String>, env: Vec<(String, String)> },
@@ -68,7 +71,7 @@ pub fn plain(s: &str) -> String {
 
 /// A command as the project's programs need it.
 pub fn command(program: &Path, dir: &Path) -> Command {
-    let mut c = Command::new(program);
+    let mut c = os::command(program);
     c.current_dir(dir).env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8").env("NO_COLOR", "1").env_remove("PYTHONHOME").env_remove("VIRTUAL_ENV").env_remove("DJANGO_SETTINGS_MODULE").stdin(Stdio::null());
     c
 }
@@ -96,8 +99,7 @@ fn run(s: &Step, tx: &Sender<Msg>, pid: &AtomicU32, stop: &AtomicBool, ctx: &egu
     let mut c = command(program, &s.dir);
     c.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdout(Stdio::piped()).stderr(Stdio::piped());
     // (A group of its own: runserver's second process goes with it.)
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    os::group(&mut c);
     let mut child = match c.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -128,21 +130,6 @@ fn run(s: &Step, tx: &Sender<Msg>, pid: &AtomicU32, stop: &AtomicBool, ctx: &egu
         let _ = t.join();
     }
     ok
-}
-
-pub fn kill(pid: u32, hard: bool) {
-    if pid == 0 {
-        return;
-    }
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(pid as i32), if hard { libc::SIGKILL } else { libc::SIGTERM });
-    }
-    #[cfg(windows)]
-    {
-        let _ = hard;
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
-    }
 }
 
 impl Job {
@@ -219,12 +206,6 @@ impl Drop for Job {
 pub fn output(mut c: Command) -> Result<String, String> {
     let o = c.output().map_err(|e| e.to_string())?;
     if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(plain(String::from_utf8_lossy(&o.stderr).trim())) }
-}
-
-pub fn find(name: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    let own = dirs::home_dir().map(|h| h.join(".local/bin"));
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain(own).map(|d| d.join(&exe)).find(|p| p.is_file())
 }
 
 #[cfg(all(test, unix))]

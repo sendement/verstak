@@ -34,6 +34,12 @@ pub struct View {
     drag: Option<Drag>,
     clicks: (u32, f64, Pos2),
     width: f32,
+    /// Where the main caret was drawn (None: out of sight).
+    pub caret_at: Option<Rect>,
+    /// The character under a pointer that rests, and its place.
+    pub under: Option<(usize, Rect)>,
+    /// Ctrl+click: go to where the thing there is made.
+    pub jump: Option<usize>,
     /// Colours by line, for one state of the text.
     colours: (u64, HashMap<(usize, usize), Arc<Vec<Tok>>>),
 }
@@ -51,8 +57,44 @@ pub struct Cx<'a> {
     pub unit: &'a str,
     pub tab: usize,
     pub find: &'a Find,
+    /// What's wrong, by place.
+    pub marks: &'a [Mark],
     /// As high as its text, scrolled by what it's in (a notebook's cell).
     pub fit: bool,
+}
+
+/// A place underlined with a wave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub r: Range<usize>,
+    pub level: Level,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    Error,
+    Warning,
+    Note,
+}
+
+impl Level {
+    pub fn colour(self) -> Color32 {
+        match self {
+            Level::Error => Color32::from_rgb(235, 85, 75),
+            Level::Warning => Color32::from_rgb(222, 160, 50),
+            Level::Note => Color32::from_rgb(110, 150, 190),
+        }
+    }
+}
+
+fn wave(p: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32) {
+    let mut pts = Vec::new();
+    let mut x = x0;
+    while x < x1 + 2.0 {
+        pts.push(pos2(x.min(x1), y - if pts.len() % 2 == 0 { 0.0 } else { 2.5 }));
+        x += 2.5;
+    }
+    p.add(egui::Shape::line(pts, Stroke::new(1.2, color)));
 }
 
 /// A line's text as drawn.
@@ -194,6 +236,7 @@ impl View {
             }
         }
         self.center = false;
+        self.caret_at = None;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         let wide = self.width.max(area.width() - 20.0);
         let out = scroll.show_viewport(&mut child, |ui, view| {
@@ -366,12 +409,23 @@ impl View {
             if ed.s.lang != Lang::Plain && !line.long {
                 self.swatches(&p, ed, &line, rect.left(), y, row, cw, len);
             }
+            for m in cx.marks.iter().filter(|m| m.r.start <= end && m.r.end >= start) {
+                let (a, z) = (m.r.start.max(start), m.r.end.min(end));
+                let (x0, x1) = (line.x(a - start, cw), line.x(z - start, cw));
+                // (Nothing there, as at a line's end: a sign's width.)
+                if m.r.start >= start || z > a {
+                    wave(&p, rect.left() + x0, rect.left() + x1.max(x0 + cw * 0.8), y + row - 1.5, m.level.colour());
+                }
+            }
             let b = &*ed.b;
             let blink = ((ui.input(|i| i.time) - self.moved) % 1.1) < 0.6;
             let i = b.carets.partition_point(|k| k.head.max(k.anchor) < start);
             for k in b.carets[i..].iter().take_while(|k| k.range().start <= end).filter(|k| (start..=end).contains(&k.head)) {
                 let x = rect.left() + line.x(k.head - start, cw);
                 let r = Rect::from_min_size(pos2(x - 1.0, y + 1.0), vec2(2.0, row - 2.0));
+                if *k == main && area.expand(2.0).contains(r.center()) {
+                    self.caret_at = Some(r);
+                }
                 if focused && blink {
                     p.rect_filled(r, 0.0, c(s.accent));
                 }
@@ -426,6 +480,10 @@ impl View {
         for l in first..last {
             let y = rect.top() + (l as f32 + 0.5) * row - self.scroll.y;
             let col = if l == here { c(s.text) } else { mix(c(s.field), c(s.weak), 0.6) };
+            let (start, end) = (b.line_start(l), b.line_end(l));
+            if let Some(m) = cx.marks.iter().filter(|m| (start..=end).contains(&m.r.start)).map(|m| m.level).min() {
+                p.circle_filled(pos2(rect.right() - cw * 0.7, y), 2.8, m.colour());
+            }
             p.text(pos2(rect.right() - cw * 1.5, y), Align2::RIGHT_CENTER, l + 1, FontId::new(font.size * 0.9, font.family.clone()), col);
         }
     }
@@ -435,14 +493,40 @@ impl View {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
-        let (pos, pressed, m, now) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.modifiers, i.time));
+        let (pos, pressed, m, now, still) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.modifiers, i.time, i.pointer.time_since_last_movement()));
+        self.under = None;
         let Some(pos) = pos else { return };
         let place = |me: &mut Self, ed: &Ed| {
             let l = (((pos.y - rect.top()) / row).floor().max(0.0) as usize).min(ed.b.lines() - 1);
             let line = me.line(ui, ed, cx, l, view.x_range(), font, cw);
             line.start + line.col(pos.x - rect.left(), cw, ed.b.line_end(l) - line.start)
         };
-        if pressed && resp.is_pointer_button_down_on() {
+        if resp.hovered() && m.command && !m.shift && !m.alt {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        const REST: f32 = 0.35;
+        if resp.hovered() && !ui.input(|i| i.pointer.any_down()) {
+            if still >= REST {
+                let p = place(self, ed);
+                let l = ed.b.line_of(p);
+                // (Over the text itself, not the room after it.)
+                let line = self.line(ui, ed, cx, l, view.x_range(), font, cw);
+                let x = |p: usize| rect.left() + line.x(p - line.start, cw);
+                let p = if p > line.start && x(p) > pos.x { p - 1 } else { p };
+                let y = rect.top() + l as f32 * row;
+                if p < ed.b.line_end(l) && (y..=y + row).contains(&pos.y) {
+                    self.under = Some((p, Rect::from_min_max(pos2(x(p), y), pos2(x(p + 1), y + row))));
+                }
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(REST - still + 0.01));
+            }
+        }
+        if pressed && resp.is_pointer_button_down_on() && m.command && !m.shift && !m.alt {
+            resp.request_focus();
+            let p = place(self, ed);
+            ed.b.set_caret(Caret::at(p));
+            self.jump = Some(p);
+        } else if pressed && resp.is_pointer_button_down_on() {
             resp.request_focus();
             let (n, t, at) = self.clicks;
             let n = if now - t < 0.4 && at.distance(pos) < 5.0 { n % 3 + 1 } else { 1 };

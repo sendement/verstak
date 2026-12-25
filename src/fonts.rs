@@ -19,9 +19,27 @@ fn system(pattern: &str) -> Option<FontData> {
     Some(f)
 }
 
+/// (No fontconfig there: the fonts of the system's folders.)
 #[cfg(not(target_os = "linux"))]
-fn system(_: &str) -> Option<FontData> {
-    None
+fn system(pattern: &str) -> Option<FontData> {
+    use fontdb::{Database, Family, Query, Weight};
+    static DB: std::sync::OnceLock<Database> = std::sync::OnceLock::new();
+    let db = DB.get_or_init(|| {
+        let mut db = Database::new();
+        db.load_system_fonts();
+        let (sans, mono) = if cfg!(windows) { ("Segoe UI", "Consolas") } else { ("Helvetica Neue", "Menlo") };
+        db.set_sans_serif_family(sans);
+        db.set_monospace_family(mono);
+        db
+    });
+    let family = if pattern.starts_with("monospace") { Family::Monospace } else { Family::SansSerif };
+    let weight = if pattern.ends_with(":bold") { Weight::BOLD } else { Weight::NORMAL };
+    let id = db.query(&Query { families: &[family], weight, ..Query::default() })?;
+    db.with_face_data(id, |data, index| {
+        let mut f = FontData::from_owned(data.to_vec());
+        f.index = index;
+        f
+    })
 }
 
 pub fn set(ctx: &egui::Context) {

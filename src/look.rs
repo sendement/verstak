@@ -160,7 +160,7 @@ pub fn icon(ui: &mut Ui, ic: Ic, on: bool, tip: &str) -> Response {
     };
     ui.painter().rect_filled(rect, RADIUS, fill);
     icons::paint(ui, rect, ic, 17.0, if on || r.hovered() { v.strong_text_color() } else { v.text_color() });
-    r.on_hover_text(tip)
+    r.on_hover_text(crate::os::keys(tip))
 }
 
 /// The side panel's own button: a window with its left strip, filled while
@@ -180,7 +180,7 @@ pub fn side_button(ui: &mut Ui, out: bool, tip: &str) -> Response {
     }
     ui.painter().rect_stroke(fr, 2.0, Stroke::new(1.4, color), egui::StrokeKind::Middle);
     ui.painter().vline(strip.right(), fr.y_range(), Stroke::new(1.4, color));
-    resp.on_hover_text(tip)
+    resp.on_hover_text(crate::os::keys(tip))
 }
 
 /// A button in its own colour; without a name, the icon only.
@@ -200,7 +200,7 @@ pub fn buttons(ui: &mut Ui, all: &[(Ic, &'static str, Color32, &str, bool)], nar
         let r = ui.add_enabled(*on, tinted(*ic, (!narrow).then_some(name), *col));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, *on, *name));
         let tip = if tip.is_empty() { name.to_string() } else if narrow { format!("{name}   {tip}") } else { tip.to_string() };
-        if r.on_hover_text(tip).clicked() {
+        if r.on_hover_text(crate::os::keys(&tip)).clicked() {
             hit = Some(i);
         }
     }

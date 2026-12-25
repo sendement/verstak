@@ -13,6 +13,16 @@ static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const PAGE: &str = "<!DOCTYPE html>\n<html lang=\"ru\">\n<head>\n  <title>Верстак</title>\n  <style>\n    .card { color: #ff7a45; background: rgb(40, 44, 52); padding: 12px }\n  </style>\n</head>\n<body>\n  <!-- Карточка -->\n  <div class=\"card\" id=\"main\">\n    <h1>Привет</h1>\n  </div>\n  <script>\n    const items = [1, 2, 3].map((x) => x * 2);\n    function show(name) {\n      return `Hi, ${name}`;\n    }\n  </script>\n</body>\n</html>\n";
 
+/// A small Django project, for the tests of the code's hints.
+const SHOP: &[(&str, &str)] = &[
+    ("manage.py", ""),
+    ("shop/__init__.py", ""),
+    ("shop/models.py", "from django.db import models\n\n\nclass Author(models.Model):\n    name = models.CharField(max_length=100)\n\n\nclass Article(models.Model):\n    title = models.CharField(max_length=200)\n    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name=\"articles\")\n"),
+    ("shop/urls.py", "from django.urls import path\n\nfrom . import views\n\nurlpatterns = [\n    path(\"\", views.home, name=\"home\"),\n]\n"),
+    ("shop/views.py", "from django.shortcuts import render\n\nfrom .models import Article, Author\n\n\ndef home(request):\n    a = Article.objects.first()\n    who = Author.objects.get(pk=1)\n    return render(request, \"shop/home.html\", {\"articles\": a, \"who\": who})\n"),
+    ("templates/shop/home.html", "<h1>Статьи</h1>\n\n"),
+];
+
 struct T {
     h: Harness<'static, App>,
     dir: PathBuf,
@@ -23,6 +33,13 @@ fn start(name: &str, open: &str) -> T {
     let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("verstak-ui-{}-{name}", std::process::id()));
     std::fs::create_dir_all(dir.join("site/src")).unwrap();
+    if name.starts_with("code") {
+        for (p, s) in SHOP {
+            let p = dir.join("site").join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, s).unwrap();
+        }
+    }
     unsafe { std::env::set_var("VERSTAK_CONFIG", dir.join("config")) };
     std::fs::write(dir.join("site/index.html"), PAGE).unwrap();
     std::fs::write(dir.join("site/style.css"), "body { color: #fff }\n").unwrap();
@@ -63,6 +80,7 @@ impl T {
         let a = self.h.state();
         a.docs[a.active].b.rope.to_string()
     }
+    #[track_caller]
     fn wait(&mut self, mut ok: impl FnMut(&mut Harness<'static, App>) -> bool) {
         for _ in 0..300 {
             self.h.step();
@@ -71,8 +89,10 @@ impl T {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        self.shot("stuck");
         panic!("waited too long");
     }
+    #[track_caller]
     fn wait_long(&mut self, mut ok: impl FnMut(&mut Harness<'static, App>) -> bool) {
         for _ in 0..3000 {
             self.h.step();
@@ -705,4 +725,207 @@ fn real_new_project() {
     eframe::App::on_exit(t.h.state_mut(), None);
     std::thread::sleep(std::time::Duration::from_millis(700));
     assert!(get(&url).is_err(), "the site ends with the window");
+}
+
+#[test]
+fn code_from_the_project() {
+    let mut t = start("code", "templates/shop/home.html");
+    t.wait(|h| h.state().assist.facts.models.len() > 2);
+    let hints = |t: &T| t.h.state().assist.labels();
+    t.key(C, Key::End);
+    t.text("{% fo");
+    assert_eq!(hints(&t)[0], "for");
+    t.shot("code-tag");
+    t.key(NO, Key::Enter);
+    assert!(t.body().ends_with("{% for  %}{% endfor %}"), "{}", t.body());
+    t.text("a in art");
+    assert_eq!(hints(&t), ["articles"]);
+    t.key(NO, Key::Tab);
+    assert!(t.body().ends_with("{% for a in articles %}{% endfor %}"), "{}", t.body());
+    for _ in 0.." %}".len() {
+        t.key(NO, Key::ArrowRight);
+    }
+    t.text("{{ a.");
+    assert!(hints(&t).contains(&"title".to_string()), "{:?}", hints(&t));
+    // Esc puts the list away, the text and its caret stay.
+    t.key(NO, Key::Escape);
+    assert!(hints(&t).is_empty());
+    t.text("tit");
+    t.key(NO, Key::ArrowDown);
+    t.key(NO, Key::Enter);
+    assert!(t.body().contains("{{ a.title{%"), "{}", t.body());
+    // Emmet still has its Tab.
+    t.key(C, Key::End);
+    t.text("\n");
+    t.text("ul>li");
+    t.key(NO, Key::Tab);
+    assert!(t.body().contains("<ul>\n  <li></li>\n</ul>"), "{}", t.body());
+    // Python: lookups, page names; F12 on a template's name opens it.
+    let site = t.dir.join("site");
+    t.h.state_mut().open(&site.join("shop/views.py"));
+    t.h.step();
+    t.key(C, Key::End);
+    t.text("x = Article.objects.filter(author__na");
+    assert_eq!(hints(&t)[0], "name");
+    t.shot("code-lookup");
+    t.key(NO, Key::Enter);
+    assert!(t.body().contains("filter(author__name=)"), "{}", t.body());
+    let byte = t.body().find("shop/home").unwrap();
+    t.h.state_mut().docs[1].b.set_caret(crate::buffer::Caret::at(byte + 2));
+    t.key(NO, Key::F12);
+    t.h.step();
+    let name = |t: &T| t.h.state().docs[t.h.state().active].path.clone().unwrap();
+    assert!(name(&t).ends_with("shop/home.html"));
+    t.key(Modifiers::COMMAND | Modifiers::ALT, Key::ArrowLeft);
+    assert!(name(&t).ends_with("views.py"));
+}
+
+/// The servers installed as the button does it, on a real project.
+#[test]
+#[ignore = "network"]
+fn real_code() {
+    use crate::lsp::Kind;
+    let mut t = start("code-real", "shop/views.py");
+    let site = t.dir.join("site");
+    let sh = |a: &[&str]| assert!(std::process::Command::new("uv").args(a).current_dir(&site).status().unwrap().success());
+    sh(&["venv", "-q", "--clear", ".venv"]);
+    sh(&["pip", "install", "-q", "--python", crate::django::python_in(&site.join(".venv")).to_str().unwrap(), "django"]);
+    let tools = std::env::var_os("VERSTAK_TEST_TOOLS").map(PathBuf::from).unwrap_or(t.dir.join("tools"));
+    unsafe { std::env::set_var("VERSTAK_TOOLS", &tools) };
+    t.wait_long(|h| h.state().ide.project.python.is_some());
+    if !tools.join("installed.txt").is_file() {
+        for _ in 0..3 {
+            t.h.step();
+        }
+        t.shot("code-offer");
+        t.h.get_by_label("Установить").click();
+        t.wait_long(|h| h.state().ide.task.as_ref().is_some_and(|x| x.done.is_some()));
+        assert_eq!(t.h.state().ide.task.as_ref().unwrap().done, Some(true), "{:?}", t.h.state().ide.task.as_ref().unwrap().lines);
+    }
+    t.h.state_mut().ide.tab = None;
+    t.wait_long(|h| h.state().assist.ready(Kind::Ty) && h.state().assist.ready(Kind::Ruff));
+    let hints = |t: &T| t.h.state().assist.labels();
+    let wrong = |h: &Harness<'static, App>| {
+        let mut v: Vec<String> = h.state().assist.wrong.values().flat_map(|w| w.values().flatten()).map(|w| w.code.clone()).collect();
+        v.sort();
+        v
+    };
+    let put = |t: &mut T, before: &str| {
+        let s = t.body();
+        let at = s[..s.find(before).unwrap()].chars().count();
+        let a = t.h.state_mut();
+        let i = a.active;
+        a.docs[i].b.set_caret(crate::buffer::Caret::at(at));
+        t.h.step();
+    };
+    // Hints: a model's fields first, and what leads to it from others.
+    put(&mut t, "    return");
+    t.text("\n");
+    t.key(NO, Key::ArrowUp);
+    t.text("    who.");
+    t.wait(|h| h.state().assist.labels().contains(&"articles".to_string()));
+    assert_eq!(hints(&t)[..4].iter().map(String::as_str).collect::<Vec<_>>(), ["name", "articles", "id", "pk"], "{:?}", hints(&t));
+    t.key(NO, Key::ArrowDown);
+    t.shot("code-members");
+    t.key(NO, Key::ArrowUp);
+    t.text("artic");
+    t.key(NO, Key::Enter);
+    t.text(".fil");
+    t.wait(|h| h.state().assist.labels().first().is_some_and(|l| l == "filter"));
+    t.key(NO, Key::Enter);
+    t.text("(tit");
+    t.wait(|h| h.state().assist.labels().first().is_some_and(|l| l == "title"));
+    t.key(NO, Key::Enter);
+    t.text("\"x\")");
+    t.key(NO, Key::Enter);
+    assert!(t.body().contains("who.articles.filter(title=\"x\")\n"), "{}", t.body());
+    // Wrong: a mistyped name; not wrong: what Django makes.
+    t.text("who.nam");
+    t.key(NO, Key::Escape);
+    t.wait_long(|h| wrong(h).iter().any(|c| c == "missing-attribute"));
+    assert_eq!(wrong(&t.h), ["missing-attribute"], "`who.articles` isn't one of them");
+    t.text("e\n    import os");
+    t.key(NO, Key::Escape);
+    t.wait_long(|h| wrong(h) == ["F401"]);
+    t.key(NO, Key::F8);
+    for _ in 0..5 {
+        t.h.step();
+    }
+    t.shot("code-wrong");
+    // Fixed by the first of the fixes.
+    t.key(Modifiers::ALT, Key::Enter);
+    t.wait(|h| h.query_by_label_contains("Remove unused import").is_some());
+    t.shot("code-fixes");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| wrong(h).is_empty());
+    assert!(!t.body().contains("import os"), "{}", t.body());
+    // Formatted on saving, then saved.
+    t.h.state_mut().settings.format_on_save = true;
+    t.key(C, Key::End);
+    t.text("x = {  'a':1 }");
+    t.key(NO, Key::Escape);
+    t.key(C, Key::S);
+    let f = site.join("shop/views.py");
+    t.wait(|_| std::fs::read_to_string(&f).unwrap().contains("x = {\"a\": 1}"));
+    assert!(!t.h.state().docs[t.h.state().active].dirty());
+    // The definition, back, uses, a new name everywhere.
+    put(&mut t, "rticle.objects");
+    t.key(NO, Key::F12);
+    let name = |h: &Harness<'static, App>| h.state().docs[h.state().active].path.clone().unwrap();
+    t.wait(|h| name(h).ends_with("models.py"));
+    assert_eq!(t.h.state().docs[t.h.state().active].b.place().0, 7);
+    t.key(Modifiers::SHIFT, Key::F12);
+    t.wait(|h| h.query_by_label_contains("import Article").is_some());
+    t.shot("code-uses");
+    t.key(NO, Key::F2);
+    t.h.step();
+    t.text("Post");
+    t.key(NO, Key::Enter);
+    t.wait(|h| h.state().docs.iter().any(|d| d.b.rope.to_string().contains("class Post(")));
+    let views = t.h.state().docs.iter().find(|d| d.path.as_ref().unwrap().ends_with("views.py")).unwrap().b.rope.to_string();
+    assert!(views.contains("import Post, Author") && views.contains("Post.objects.first") && !views.contains("Article"), "{views}");
+    // What a thing is, under the pointer; a call's arguments.
+    t.h.state_mut().open(&f);
+    put(&mut t, "    return");
+    t.text("\n");
+    t.key(NO, Key::ArrowUp);
+    t.text("    render(");
+    t.wait(|h| h.state().assist.told().1.is_some_and(|s| s.contains("template_name")));
+    t.shot("code-call");
+    // CSS and JavaScript.
+    t.h.state_mut().open(&site.join("style.css"));
+    t.wait_long(|h| h.state().assist.ready(Kind::Css));
+    put(&mut t, " }");
+    t.text("; align-it");
+    t.wait(|h| h.state().assist.labels().first().is_some_and(|l| l == "align-items"));
+    t.shot("code-css");
+    t.key(NO, Key::Enter);
+    assert!(t.body().contains("; align-items: "), "{}", t.body());
+    t.h.state_mut().open(&site.join("src/app.ts"));
+    t.wait_long(|h| h.state().assist.ready(Kind::Ts));
+    t.key(C, Key::End);
+    t.text("document.querySel");
+    t.wait_long(|h| h.state().assist.labels().first().is_some_and(|l| l == "querySelector"));
+    t.key(NO, Key::Enter);
+    t.text("(1)");
+    t.wait_long(|h| wrong(h).iter().any(|c| c == "2769" || c == "2345"));
+    t.shot("code-ts");
+    // HTML.
+    t.h.state_mut().open(&site.join("index.html"));
+    t.wait_long(|h| h.state().assist.ready(Kind::Html));
+    put(&mut t, " id=\"main\"");
+    t.text(" onmouseo");
+    t.wait(|h| h.state().assist.labels().first().is_some_and(|l| l.starts_with("onmouseo")));
+    // A notebook: the models are known in its cells.
+    t.key(Modifiers::COMMAND | Modifiers::ALT, Key::N);
+    t.h.step();
+    t.text("Author.objects.ge");
+    t.wait(|h| h.state().assist.labels().first().is_some_and(|l| l == "get"));
+    t.shot("code-cell");
+    // Nothing is left running.
+    let end = t.dir.clone();
+    drop(t);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let left = std::process::Command::new("pgrep").args(["-f", "ty server"]).output().unwrap();
+    assert!(left.stdout.is_empty(), "{} {}", end.display(), String::from_utf8_lossy(&left.stdout));
 }

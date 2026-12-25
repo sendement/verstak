@@ -58,6 +58,10 @@ impl Term {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env_remove("VIRTUAL_ENV");
+        if cfg!(windows) {
+            // (The venv's own script may run, whatever the system's rule.)
+            cmd.args(["-NoLogo", "-ExecutionPolicy", "Bypass"]);
+        }
         let mut first = String::new();
         if let Some(v) = venv {
             if shell.ends_with("fish") {

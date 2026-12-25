@@ -2,6 +2,7 @@
 //! at once), found in a folder, their packages.
 
 pub mod release;
+pub mod scan;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

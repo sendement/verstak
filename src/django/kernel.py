@@ -473,8 +473,32 @@ def cell(q, space):
     tell("done", id=q["id"], ok=ok, took=took)
 
 
+def lines():
+    """What's asked. Windows has no Ctrl+C for a program without a console: there
+    a thread reads along, and a stop is told by a line."""
+    if os.name != "nt" and not os.environ.get("VERSTAK_STOP_BY_LINE"):
+        yield from asked
+        return
+    import _thread
+    import queue
+
+    q = queue.SimpleQueue()
+
+    def read():
+        for line in asked:
+            if line.strip() == b'"stop"':
+                _thread.interrupt_main()
+            else:
+                q.put(line)
+        os._exit(0)
+
+    threading.Thread(target=read, daemon=True).start()
+    while True:
+        yield q.get()
+
+
 space = {}
-for line in asked:
+for line in lines():
     q = json.loads(line)
     if q["do"] == "start":
         space = start(q)

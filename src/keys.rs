@@ -39,6 +39,18 @@ pub enum Cmd {
     Terminal,
     Models,
     Release,
+    /// The code's hints and what's asked about it.
+    Hints,
+    Define,
+    Back,
+    References,
+    Rename,
+    Fixes,
+    Format,
+    NextWrong,
+    PrevWrong,
+    SetUpHints,
+    FormatOnSave,
     Act(Act),
 }
 
@@ -84,6 +96,17 @@ pub const ALL: &[Row] = &[
     (Cmd::Terminal, "Терминал", "Terminal", &[(C, Key::Backtick), (N, Key::F4)]),
     (Cmd::Models, "Модели и запросы (ORM)", "Models and queries (ORM)", &[(CS, Key::M)]),
     (Cmd::Release, "Собрать релиз…", "Build a release…", &[(CS, Key::R)]),
+    (Cmd::Hints, "Код: подсказать", "Code: suggest", if cfg!(target_os = "macos") { &[(Modifiers::MAC_CMD.plus(A), Key::Space)] } else { &[(C, Key::Space)] }),
+    (Cmd::Define, "Код: перейти к определению", "Code: go to the definition", &[(N, Key::F12)]),
+    (Cmd::Back, "Код: вернуться, откуда перешли", "Code: back to where you were", &[(CA, Key::ArrowLeft)]),
+    (Cmd::References, "Код: где используется", "Code: find where it's used", &[(Modifiers::SHIFT, Key::F12)]),
+    (Cmd::Rename, "Код: переименовать везде…", "Code: rename everywhere…", &[(N, Key::F2)]),
+    (Cmd::Fixes, "Код: исправления", "Code: fixes", &[(A, Key::Enter)]),
+    (Cmd::Format, "Код: форматировать файл", "Code: format the file", &[(AS, Key::F)]),
+    (Cmd::NextWrong, "Код: следующая ошибка", "Code: next problem", &[(N, Key::F8)]),
+    (Cmd::PrevWrong, "Код: предыдущая ошибка", "Code: previous problem", &[(Modifiers::SHIFT, Key::F8)]),
+    (Cmd::FormatOnSave, "Код: форматировать при сохранении (вкл / выкл)", "Code: format on save (on / off)", &[]),
+    (Cmd::SetUpHints, "Код: установить подсказки и проверку", "Code: set up hints and checks", &[]),
     (Cmd::Act(Act::Undo), "Отменить", "Undo", &[(C, Key::Z)]),
     (Cmd::Act(Act::Redo), "Вернуть", "Redo", &[(CS, Key::Z), (C, Key::Y)]),
     (Cmd::Act(Act::SelectAll), "Выделить всё", "Select all", &[(C, Key::A)]),
@@ -108,7 +131,7 @@ pub fn name(r: &Row) -> &'static str {
 }
 
 pub fn keys(r: &Row) -> String {
-    r.3.first().map(|(m, k)| KeyboardShortcut::new(*m, *k).format(&egui::ModifierNames::NAMES, false)).unwrap_or_default()
+    r.3.first().map(|(m, k)| KeyboardShortcut::new(*m, *k).format(if cfg!(target_os = "macos") { &egui::ModifierNames::SYMBOLS } else { &egui::ModifierNames::NAMES }, cfg!(target_os = "macos"))).unwrap_or_default()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -134,7 +157,7 @@ pub fn pressed(ctx: &egui::Context, focus: Focus) -> Vec<Cmd> {
             }
             let hit = ALL.iter().find(|r| r.3.iter().any(|(m, k)| k == key && modifiers.matches_exact(*m))).filter(|r| match focus {
                 Focus::Text | Focus::Cell => true,
-                Focus::Field => !matches!(r.0, Cmd::Act(_)),
+                Focus::Field => !matches!(r.0, Cmd::Act(_) | Cmd::Hints | Cmd::Rename | Cmd::Fixes | Cmd::Format),
                 Focus::Terminal => matches!(r.0, Cmd::Terminal | Cmd::Run | Cmd::Stop | Cmd::Site),
             });
             v.extend(hit.map(|r| r.0));

@@ -654,8 +654,7 @@ impl Kernel {
     pub fn start(python: &Path, dir: &Path, ctx: &egui::Context) -> std::io::Result<Self> {
         let mut c = proc::command(python, dir);
         c.args(["-c", BOOT]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        crate::os::group(&mut c);
         let mut child = c.spawn()?;
         let pid = Arc::new(AtomicU32::new(child.id()));
         let (mut i, o, mut e) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
@@ -704,13 +703,15 @@ impl Kernel {
 
     fn interrupt(&mut self) {
         self.asked = Some(Instant::now());
-        let pid = self.pid.load(Ordering::SeqCst);
         #[cfg(unix)]
-        if pid != 0 {
-            unsafe { libc::kill(-(pid as i32), libc::SIGINT) };
+        {
+            let pid = self.pid.load(Ordering::SeqCst);
+            if pid != 0 {
+                unsafe { libc::kill(-(pid as i32), libc::SIGINT) };
+            }
         }
         #[cfg(not(unix))]
-        proc::kill(pid, true);
+        self.send(json!("stop"));
     }
 }
 

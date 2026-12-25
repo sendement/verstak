@@ -12,6 +12,8 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::{Deserialize, Serialize};
 
+#[path = "assist.rs"]
+pub mod assist;
 #[path = "ide.rs"]
 pub mod ide;
 #[path = "orm.rs"]
@@ -41,11 +43,16 @@ pub struct Settings {
     pub font: f32,
     pub scale: f32,
     pub tab: usize,
+    pub hints: bool,
+    pub check: bool,
+    pub format_on_save: bool,
+    /// Installing the hints was put off.
+    pub hints_later: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scheme: "darcula".into(), font: 14.0, scale: 1.0, tab: 2 }
+        Settings { scheme: "darcula".into(), font: 14.0, scale: 1.0, tab: 2, hints: true, check: true, format_on_save: false, hints_later: false }
     }
 }
 
@@ -139,6 +146,8 @@ enum Side {
 }
 
 enum Ask {
+    /// A new name for what's at the caret, everywhere.
+    Word { was: String, text: String, fresh: bool },
     Space { id: u64, name: String, color: themes::Rgb, fresh: bool },
     Close(u64),
     Quit,
@@ -208,6 +217,7 @@ pub struct App {
     /// When the last frame began (paced by hand: no vsync, see main.rs).
     frame: Instant,
     pub ide: ide::Ide,
+    pub assist: assist::Assist,
 }
 
 impl App {
@@ -244,6 +254,7 @@ impl App {
             left: false,
             frame: Instant::now(),
             ide: ide::Ide::default(),
+            assist: assist::Assist::default(),
         };
         a.look(ctx);
         a.new_space(String::new(), None);
@@ -329,7 +340,7 @@ impl App {
     }
 
     fn open_folder(&mut self, f: PathBuf, ctx: &egui::Context) {
-        let f = f.canonicalize().unwrap_or(f);
+        let f = crate::os::real(&f);
         self.branch = files::branch(&f);
         self.files_rx = Some(files::all(f.clone(), ctx.clone()));
         self.files.clear();
@@ -337,6 +348,7 @@ impl App {
         self.expanded.clear();
         self.search.hits.clear();
         self.ide.moved(&f);
+        self.assist.moved();
         self.folder = Some(f);
         self.side.get_or_insert(Side::Files);
     }
@@ -375,7 +387,7 @@ impl App {
     }
 
     pub fn open(&mut self, path: &Path) -> bool {
-        let path = path.canonicalize().unwrap_or(path.to_path_buf());
+        let path = crate::os::real(path);
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&path)) {
             self.show_doc(i);
             return true;
@@ -451,6 +463,7 @@ impl App {
                 if let Some(n) = &mut d.nb {
                     n.saved();
                 }
+                self.assist_saved();
                 true
             }
             Err(e) => {
@@ -559,9 +572,7 @@ impl App {
             }
             Cmd::NewTab => self.blank(),
             Cmd::Save => {
-                if let Some(d) = self.docs.get(self.active) {
-                    self.save(d.id, false, ctx);
-                }
+                self.save_here(ctx);
             }
             Cmd::SaveAs => {
                 if let Some(d) = self.docs.get(self.active) {
@@ -623,6 +634,7 @@ impl App {
             Cmd::Terminal => self.toggle_terminal(ctx),
             Cmd::Models => self.open_models(ctx),
             Cmd::Release => self.open_release(),
+            Cmd::Hints | Cmd::Define | Cmd::Back | Cmd::References | Cmd::Rename | Cmd::Fixes | Cmd::Format | Cmd::NextWrong | Cmd::PrevWrong | Cmd::SetUpHints | Cmd::FormatOnSave => self.assist_run(cmd, ctx),
             Cmd::Act(a) => {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.with_text(false, |e| e.act(a));
@@ -725,7 +737,8 @@ impl App {
         self.ide_news(&ctx);
         self.notebook_news();
         self.orm_news(&ctx);
-        let blocked = self.ask.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.ide.release.is_some() || self.ide.orm.dialog();
+        self.assist_news(&ctx);
+        let blocked = self.ask.is_some() || self.assist.choices.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.ide.release.is_some() || self.ide.orm.dialog();
         if !blocked {
             let in_text = self.docs.get(self.active).is_some_and(|d| ctx.memory(|m| m.has_focus(ed_id(d))));
             let focus = if in_text {
@@ -787,6 +800,7 @@ impl App {
         self.new_ui(&ctx);
         self.orm_dialogs(&ctx);
         self.release_ui(&ctx);
+        self.choices_ui(&ctx);
         self.palette_ui(&ctx);
         self.ask_ui(&ctx);
         if let Some((text, when)) = &self.note {
@@ -834,8 +848,14 @@ impl App {
                 return;
             }
         }
+        self.offer_ui(ui);
+        let ctx = ui.ctx().clone();
+        self.assist_keys(&ctx);
+        let marks = self.marks();
+        let d = &mut self.docs[self.active];
         if d.nb.is_some() {
             self.notebook_ui(ui);
+            self.assist_text(&ctx);
             return;
         }
         self.find.update(&d.b, d.id);
@@ -844,9 +864,10 @@ impl App {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let unit = d.unit.clone();
-        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, fit: false };
+        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false };
         let Doc { b, s, view, .. } = d;
         view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
+        self.assist_text(&ctx);
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
@@ -877,6 +898,8 @@ impl App {
                 ui.weak(p.to_string_lossy());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.assist_status(ui);
+                let Some(d) = self.docs.get(self.active) else { return };
                 ui.weak(if d.nb.is_some() { t("Блокнот", "Notebook") } else { d.s.lang.name() });
                 ui.weak(if d.crlf { "CRLF" } else { "LF" });
                 ui.weak(if d.unit == "\t" { t("Табуляция", "Tabs").into() } else { format!("{}: {}", t("Пробелы", "Spaces"), d.unit.len()) });
@@ -1281,6 +1304,18 @@ impl App {
         let modal = egui::Modal::new("ask".into()).show(ctx, |ui| {
             ui.set_width(400.0);
             let (text, yes, no) = match &mut ask {
+                Ask::Word { was, text, fresh } => {
+                    ui.label(format!("{} «{was}»", t("Переименовать везде", "Rename everywhere")));
+                    let r = ui.add(egui::TextEdit::singleline(text).id(Id::new("name")).desired_width(f32::INFINITY));
+                    if std::mem::take(fresh) {
+                        r.request_focus();
+                        select_all(ui, r.id, text);
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        did = Did::Yes;
+                    }
+                    (String::new(), t("Переименовать", "Rename"), None)
+                }
                 Ask::Space { name, color, fresh, .. } => {
                     ui.label(t("Имя пространства", "The workspace's name"));
                     let r = ui.add(egui::TextEdit::singleline(name).id(Id::new("name")).desired_width(f32::INFINITY));
@@ -1344,6 +1379,7 @@ impl App {
         self.refocus = true;
         match (ask, did) {
             (_, Did::Cancel) => self.quitting = false,
+            (Ask::Word { was, text, .. }, _) => self.rename_to(&was, text.trim()),
             (Ask::Space { id, name, color, .. }, _) => {
                 if let Some(s) = self.spaces.iter_mut().find(|s| s.id == id) {
                     (s.name, s.color) = (name.trim().into(), color);
@@ -1458,6 +1494,7 @@ impl eframe::App for App {
     /// Nothing started here is left running.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.ide = ide::Ide::default();
+        self.assist = assist::Assist::default();
         self.docs.clear();
         self.active = tabs::NONE;
     }

@@ -11,8 +11,10 @@ mod fonts;
 mod icons;
 mod keys;
 mod look;
+mod lsp;
 mod markdown;
 mod notebook;
+mod os;
 mod proc;
 mod syntax;
 mod term;
@@ -24,11 +26,11 @@ mod view;
 /// The interface's language: Russian where the system's is.
 pub fn t(ru: &'static str, en: &'static str) -> &'static str {
     static RU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let is = || ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.starts_with("ru"));
-    if *RU.get_or_init(is) { ru } else { en }
+    if *RU.get_or_init(os::russian) { ru } else { en }
 }
 
 fn main() -> eframe::Result {
+    os::widen_path();
     let args = std::env::args_os().skip(1).map(std::path::PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Verstak").with_app_id("verstak").with_inner_size([1300.0, 850.0]).with_min_inner_size([500.0, 300.0]),

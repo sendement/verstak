@@ -117,11 +117,8 @@ fn free_port(host: &str, from: u16) -> u16 {
 
 /// The site in a window of its own, without a browser's bars.
 pub fn site_window(ctx: &egui::Context, url: &str) {
-    let browser = ["vivaldi-stable", "vivaldi", "chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable", "msedge", "chrome"].iter().find_map(|b| find(b));
-    let started = browser.and_then(|b| std::process::Command::new(b).arg(format!("--app={url}")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok());
-    match started {
-        Some(mut c) => _ = std::thread::spawn(move || c.wait()),
-        None => ctx.open_url(egui::OpenUrl::new_tab(url)),
+    if !crate::os::browser().is_some_and(|b| crate::os::launch(&b, &[format!("--app={url}")])) {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
     }
 }
 
@@ -178,6 +175,8 @@ impl App {
         if i.task.as_mut().is_some_and(|t| t.poll()) {
             i.listed = false;
             i.newer.clear();
+            // (Packages may have changed, or the hints been installed.)
+            self.assist.restart();
         }
         if let Some(r) = take(&mut i.list_rx) {
             match r {
@@ -378,7 +377,7 @@ impl App {
             if let Some(dir) = self.ide.project.manage.clone() {
                 self.run_ui(ui, &mut cmd);
                 ui.add_space(8.0);
-                if ui.button(t("Модели и запросы (ORM)", "Models and queries (ORM)")).on_hover_text("Ctrl+Shift+M").clicked() {
+                if ui.button(t("Модели и запросы (ORM)", "Models and queries (ORM)")).on_hover_text(crate::os::keys("Ctrl+Shift+M")).clicked() {
                     cmd = Some(Cmd::Models);
                 }
                 if ui.button(t("Собрать релиз…", "Build a release…")).on_hover_text(t("Архив для сервера: nginx или Apache", "An archive for a server: nginx or Apache")).clicked() {

@@ -276,7 +276,7 @@ impl Ed<'_> {
         });
     }
 
-    fn expand(&mut self, p: usize) -> bool {
+    pub fn expand(&mut self, p: usize) -> bool {
         let lang = self.lang(p);
         let jsx = matches!(lang, Lang::Js | Lang::Tsx);
         if !(lang == Lang::Html || jsx) || self.s.in_text(self.b.rope.char_to_byte(p)) {
@@ -324,7 +324,7 @@ impl Ed<'_> {
     }
 
     /// Edits that leave the carets by their text.
-    fn around_carets(&mut self, edits: Vec<(Range<usize>, String)>) {
+    pub fn around_carets(&mut self, edits: Vec<(Range<usize>, String)>) {
         let moved = |p: usize| {
             let mut d = 0isize;
             for (r, w) in &edits {

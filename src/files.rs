@@ -67,7 +67,7 @@ pub fn list(dir: &Path) -> Vec<Entry> {
     v
 }
 
-fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
+pub fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
     WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)

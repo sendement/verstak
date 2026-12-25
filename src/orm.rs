@@ -155,8 +155,7 @@ fn ask(python: &Path, dir: &Path, q: &Value, pid: &AtomicU32) -> Value {
     // (The script by stdin too: a command line may be too short for it.)
     c.args(["-c", "import sys; exec(compile(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())), 'orm.py', 'exec'))"]);
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    crate::os::group(&mut c);
     let run = || -> std::io::Result<std::process::Output> {
         let mut p = c.spawn()?;
         pid.store(p.id(), Ordering::SeqCst);

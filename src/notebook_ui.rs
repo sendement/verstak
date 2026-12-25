@@ -442,7 +442,7 @@ fn body(ui: &mut Ui, cell: &mut Cell, i: usize, s: &'static Scheme, font: f32, n
         }
         let unit = "    ";
         let Cell { b, s: syntax, view, find, .. } = &mut *cell;
-        let cx = Cx { scheme: s, font, unit, tab: 4, find, fit: true };
+        let cx = Cx { scheme: s, font, unit, tab: 4, find, marks: &[], fit: true };
         view.show(ui, text_id, &mut Ed { b, s: syntax, unit }, &cx);
     }
     if cell.kind != Kind::Code {
