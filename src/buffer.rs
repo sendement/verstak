@@ -92,6 +92,11 @@ impl Buffer {
         self.carets[self.main.min(self.carets.len() - 1)]
     }
 
+    /// The caret's line, how many there are, whether it's a single bare caret.
+    pub fn place(&self) -> (usize, usize, bool) {
+        (self.line_of(self.caret().head), self.lines(), self.carets.len() == 1 && self.caret().empty())
+    }
+
     pub fn slice(&self, r: Range<usize>) -> String {
         self.rope.slice(r).to_string()
     }

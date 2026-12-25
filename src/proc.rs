@@ -59,7 +59,7 @@ pub struct Job {
 const KEEP: usize = 20_000;
 
 /// Without colours and other terminal signs.
-fn plain(s: &str) -> String {
+pub fn plain(s: &str) -> String {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|[\x00-\x08\x0b-\x1f]").unwrap());
     let s = s.trim_end_matches(['\r', '\n']);

@@ -32,5 +32,13 @@ pub fn set(ctx: &egui::Context) {
             d.families.entry(fam).or_default().insert(0, name.into());
         }
     }
+    // (Bold, for Markdown; of a variable font its weight is set.)
+    let mut bold = d.families[&FontFamily::Proportional].clone();
+    if let Some(mut f) = system("sans-serif:bold") {
+        f.tweak.coords = egui::epaint::text::VariationCoords::new([(*b"wght", 700.0)]);
+        d.font_data.insert("bold".into(), Arc::new(f));
+        bold.insert(0, "bold".into());
+    }
+    d.families.insert(FontFamily::Name("bold".into()), bold);
     ctx.set_fonts(d);
 }

@@ -26,6 +26,11 @@ pub enum Cmd {
     Replace,
     Bigger,
     Smaller,
+    NextSpace,
+    PrevSpace,
+    NewNotebook,
+    RunCell,
+    RunCellNext,
     NewProject,
     Django,
     Run,
@@ -59,6 +64,11 @@ pub const ALL: &[Row] = &[
     (Cmd::CloseTab, "Закрыть вкладку", "Close the tab", &[(C, Key::W)]),
     (Cmd::NextTab, "Следующая вкладка", "Next tab", &[(C, Key::Tab), (C, Key::PageDown)]),
     (Cmd::PrevTab, "Предыдущая вкладка", "Previous tab", &[(CS, Key::Tab), (C, Key::PageUp)]),
+    (Cmd::NextSpace, "Следующее пространство", "Next workspace", &[(CA, Key::PageDown)]),
+    (Cmd::PrevSpace, "Предыдущее пространство", "Previous workspace", &[(CA, Key::PageUp)]),
+    (Cmd::NewNotebook, "Новый блокнот", "New notebook", &[(CA, Key::N)]),
+    (Cmd::RunCell, "Блокнот: выполнить блок", "Notebook: run the cell", &[]),
+    (Cmd::RunCellNext, "Блокнот: выполнить блок и перейти к следующему", "Notebook: run the cell and go to the next", &[]),
     (Cmd::SidePanel, "Показать / скрыть боковую панель", "Show / hide the side panel", &[(C, Key::B)]),
     (Cmd::Files, "Файлы", "Files", &[(CS, Key::E)]),
     (Cmd::Search, "Поиск по проекту", "Search the project", &[(CS, Key::F)]),
@@ -104,6 +114,8 @@ pub fn keys(r: &Row) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Focus {
     Text,
+    /// A notebook's cell: Ctrl+Enter and Shift+Enter run it.
+    Cell,
     /// A field: Ctrl+Z there is its own.
     Field,
     /// Nearly every key is the shell's.
@@ -116,8 +128,12 @@ pub fn pressed(ctx: &egui::Context, focus: Focus) -> Vec<Cmd> {
         let mut v = Vec::new();
         i.events.retain(|e| {
             let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
+            if focus == Focus::Cell && *key == Key::Enter && (modifiers.matches_exact(C) || modifiers.matches_exact(Modifiers::SHIFT)) {
+                v.push(if modifiers.shift { Cmd::RunCellNext } else { Cmd::RunCell });
+                return false;
+            }
             let hit = ALL.iter().find(|r| r.3.iter().any(|(m, k)| k == key && modifiers.matches_exact(*m))).filter(|r| match focus {
-                Focus::Text => true,
+                Focus::Text | Focus::Cell => true,
                 Focus::Field => !matches!(r.0, Cmd::Act(_)),
                 Focus::Terminal => matches!(r.0, Cmd::Terminal | Cmd::Run | Cmd::Stop | Cmd::Site),
             });

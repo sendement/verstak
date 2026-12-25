@@ -15,7 +15,7 @@ use super::*;
 use crate::proc;
 use crate::themes::Rgb;
 
-const SCRIPT: &str = include_str!("django/orm.py");
+pub(crate) const SCRIPT: &str = include_str!("django/orm.py");
 const PAGE: usize = 200;
 const ORANGE: Color32 = Color32::from_rgb(230, 150, 60);
 
@@ -116,6 +116,14 @@ struct Pending {
     sql: String,
     what: Vec<String>,
     loses: bool,
+}
+
+impl Answer {
+    /// Rows from elsewhere, to be looked at only (`edit`: not greyed).
+    pub(super) fn plain(names: &[String], rows: &[Vec<Option<String>>]) -> Self {
+        let columns = names.iter().map(|n| Column { name: n.clone(), edit: true, ..Default::default() }).collect();
+        Answer { columns, rows: rows.to_vec(), ..Default::default() }
+    }
 }
 
 /// A question to the project, on its way; dropped, it's given up.
@@ -622,6 +630,8 @@ pub struct Orm {
     /// Its tab is there; it's the one looked at.
     pub open: bool,
     pub front: bool,
+    /// The workspace its tab is in.
+    pub space: u64,
     pub queries: bool,
     all: Models,
     pub error: String,
@@ -655,6 +665,7 @@ pub struct Orm {
 }
 
 impl Orm {
+    #[cfg(test)]
     pub fn models(&self) -> &[Model] {
         &self.all.models
     }
@@ -662,6 +673,7 @@ impl Orm {
     pub fn dialog(&self) -> bool {
         self.form.is_some() || self.edit.is_some() || self.migration.is_some()
     }
+    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.run.is_some() || self.models_call.is_some() || self.form_call.is_some() || self.edit_call.is_some()
     }
@@ -749,7 +761,7 @@ fn paint(text: &str, lang: Lang, s: &Scheme, size: f32, wrap: f32) -> LayoutJob 
 }
 
 /// SQL in colour: its big words, strings, numbers.
-fn sql(text: &str, s: &Scheme, size: f32) -> LayoutJob {
+pub(super) fn sql(text: &str, s: &Scheme, size: f32) -> LayoutJob {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r#"(--[^\n]*)|('(?:[^']|'')*')|("[^"]*")|\b([A-Z]{2,}[A-Z_]*)\b|\b(\d+(?:\.\d+)?)\b"#).unwrap());
     let mut job = LayoutJob::default();
@@ -788,6 +800,7 @@ impl App {
         if self.project().is_none() {
             return self.say(t("Откройте проект Django с окружением .venv", "Open a Django project with a .venv"));
         }
+        self.ide.orm.space = self.here();
         (self.ide.orm.open, self.ide.orm.front) = (true, true);
         self.models_again(ctx);
     }
@@ -817,7 +830,7 @@ impl App {
 
     /// Whether some Python here isn't saved yet (and says so).
     fn unsaved(&mut self) -> bool {
-        let d = self.docs.iter().find(|d| d.b.dirty() && d.s.lang == Lang::Python).map(|d| d.name());
+        let d = self.docs.iter().find(|d| d.dirty() && d.s.lang == Lang::Python).map(|d| d.name());
         if let Some(n) = &d {
             self.say(format!("{n}: {}", t("сначала сохраните файл (Ctrl+S)", "save the file first (Ctrl+S)")));
         }
@@ -1880,7 +1893,7 @@ fn high(m: &Model) -> f32 {
     HEAD + m.fields.len() as f32 * LINE + 6.0
 }
 
-fn csv(a: &Answer) -> String {
+pub(super) fn csv(a: &Answer) -> String {
     let cell = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
     let mut out = a.columns.iter().map(|x| cell(&x.name)).collect::<Vec<_>>().join(",") + "\n";
     for r in &a.rows {
@@ -1890,7 +1903,7 @@ fn csv(a: &Answer) -> String {
 }
 
 /// The rows; the cell to change, on a double click.
-fn grid(ui: &mut Ui, a: &mut Answer, cell: &mut Option<(usize, usize)>, s: &Scheme, size: f32) -> Option<(usize, usize)> {
+pub(super) fn grid(ui: &mut Ui, a: &mut Answer, cell: &mut Option<(usize, usize)>, s: &Scheme, size: f32) -> Option<(usize, usize)> {
     let font = FontId::proportional(size);
     let row = ui.fonts_mut(|f| f.row_height(&font)) + 8.0;
     let line = |v: &str| -> String { v.chars().take(120).map(|ch| if ch == '\n' { '⏎' } else { ch }).collect() };

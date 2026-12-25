@@ -17,7 +17,7 @@ impl App {
         let (Some(python), Some(dir)) = (self.ide.project.python.clone(), self.ide.project.manage.clone()) else {
             return self.say(t("Откройте проект Django с окружением .venv", "Open a Django project with a .venv"));
         };
-        if let Some(d) = self.docs.iter().find(|d| d.b.dirty() && d.path.as_ref().is_some_and(|p| p.starts_with(&dir))) {
+        if let Some(d) = self.docs.iter().find(|d| d.dirty() && d.path.as_ref().is_some_and(|p| p.starts_with(&dir))) {
             let n = d.name();
             return self.say(format!("{n}: {}", t("сначала сохраните файл (Ctrl+S)", "save the file first (Ctrl+S)")));
         }

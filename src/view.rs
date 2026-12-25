@@ -51,6 +51,8 @@ pub struct Cx<'a> {
     pub unit: &'a str,
     pub tab: usize,
     pub find: &'a Find,
+    /// As high as its text, scrolled by what it's in (a notebook's cell).
+    pub fit: bool,
 }
 
 /// A line's text as drawn.
@@ -153,10 +155,14 @@ impl View {
         let (cw, row) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * 1.3).round()));
         let digits = ed.b.lines().to_string().len().max(3);
         let gutter = cw * (digits as f32 + 2.5);
-        let whole = ui.available_rect_before_wrap();
+        let mut whole = ui.available_rect_before_wrap();
+        if cx.fit {
+            // (Room below for the horizontal bar.)
+            whole.set_height(ed.b.lines() as f32 * row + 10.0);
+        }
         let area = Rect::from_min_max(pos2(whole.left() + gutter, whole.top()), whole.max);
         self.size = area.size();
-        ui.painter().rect_filled(whole, 0.0, c(cx.scheme.field));
+        ui.painter().rect_filled(whole, 6.0, c(cx.scheme.field));
 
         let focused = ui.memory(|m| m.has_focus(id));
         if focused {
@@ -175,12 +181,16 @@ impl View {
 
         let lines = ed.b.lines();
         // (Some empty room below the last line.)
-        let height = lines as f32 * row + (area.height() - row * 3.0).max(0.0);
-        let mut scroll = egui::ScrollArea::both().id_salt(id.with("scroll")).auto_shrink(false).scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
+        let height = if cx.fit { ed.b.lines() as f32 * row } else { lines as f32 * row + (area.height() - row * 3.0).max(0.0) };
+        let mut scroll = egui::ScrollArea::new([true, !cx.fit]).id_salt(id.with("scroll")).auto_shrink(false).scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
         if std::mem::take(&mut self.reveal) {
             let to = self.revealed(ui, ed.b, cx, &font, cw, row);
             if to != self.scroll {
                 scroll = scroll.scroll_offset(to);
+            }
+            if cx.fit {
+                let y = area.top() + ed.b.line_of(ed.b.caret().head) as f32 * row;
+                ui.scroll_to_rect(Rect::from_min_max(pos2(area.left(), y - row), pos2(area.left() + 1.0, y + row * 2.0)), None);
             }
         }
         self.center = false;
@@ -189,6 +199,9 @@ impl View {
         let out = scroll.show_viewport(&mut child, |ui, view| {
             let (rect, _) = ui.allocate_exact_size(vec2(wide, height), Sense::hover());
             let resp = ui.interact(area, id, Sense::click_and_drag());
+            // (A long cell is drawn where it's seen.)
+            let seen = ui.clip_rect().translate(-rect.min.to_vec2());
+            let view = if cx.fit { Rect::from_x_y_ranges(view.x_range(), view.top().max(seen.top())..=view.bottom().min(seen.bottom()).max(view.top())) } else { view };
             self.draw(ui, id, ed, cx, rect, view, area, &font, cw, row, focused);
             self.mouse(ui, &resp, ed, cx, rect, view, &font, cw, row);
             resp
@@ -406,7 +419,7 @@ impl View {
     fn gutter(&self, ui: &Ui, b: &Buffer, cx: &Cx, rect: Rect, cw: f32, row: f32, font: &FontId) {
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let s = cx.scheme;
-        p.rect_filled(rect, 0.0, c(s.field));
+        p.rect_filled(rect, 6.0, c(s.field));
         let first = (self.scroll.y / row).floor().max(0.0) as usize;
         let last = (((self.scroll.y + rect.height()) / row).ceil() as usize).min(b.lines());
         let here = b.line_of(b.caret().head);

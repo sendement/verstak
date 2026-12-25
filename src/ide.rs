@@ -329,19 +329,16 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         let mut cmd = None;
-        if i.running() {
-            if ui.small_button("⏹").on_hover_text(t("Остановить сайт", "Stop the site")).clicked() {
-                cmd = Some(Cmd::Stop);
-            }
-            let (text, col) = match &i.url {
-                Some(u) => (u.trim_start_matches("http://").trim_end_matches('/').to_string(), GREEN),
-                None => (t("запускается…", "starting…").into(), self.ide_weak()),
-            };
-            if ui.add(egui::Label::new(RichText::new(text).color(col)).sense(Sense::click())).on_hover_text(t("Открыть окно сайта", "Open the site's window")).clicked() {
-                cmd = Some(Cmd::Site);
-            }
-        } else if ui.small_button(t("▶ Запустить", "▶ Run")).on_hover_text("F5").clicked() {
-            cmd = Some(Cmd::Run);
+        if !i.running() {
+            return;
+        }
+        let (text, col) = match &i.url {
+            Some(u) => (u.trim_start_matches("http://").trim_end_matches('/').to_string(), GREEN),
+            None => (t("запускается…", "starting…").into(), self.ide_weak()),
+        };
+        ui.colored_label(col, "●");
+        if ui.add(egui::Label::new(RichText::new(text).color(col)).sense(Sense::click())).on_hover_text(t("Открыть окно сайта", "Open the site's window")).clicked() {
+            cmd = Some(Cmd::Site);
         }
         ui.separator();
         if let Some(c) = cmd {
@@ -546,9 +543,9 @@ impl App {
         let s = self.scheme();
         let mut open = None;
         let mut close = false;
-        egui::Panel::bottom("below").resizable(true).default_size(240.0).min_size(90.0).frame(egui::Frame::new().fill(c(s.back))).show(ui, |ui| {
+        look::without_lines(ui, |ui, own| egui::Panel::bottom("below").resizable(true).show_separator_line(false).default_size(240.0).min_size(90.0).max_size((ui.available_height() - 90.0).max(90.0)).frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 0 })).show(ui, |ui| {
+            ui.set_style(own);
             ui.horizontal(|ui| {
-                ui.add_space(6.0);
                 for (x, name) in [(Tab::Server, t("Сайт", "Site")), (Tab::Tasks, t("Команды", "Commands")), (Tab::Terminal, t("Терминал", "Terminal"))] {
                     if ui.selectable_label(tab == x, name).clicked() && tab != x {
                         if x == Tab::Terminal { _ = self.terminal(&ctx) } else { self.ide.tab = Some(x) }
@@ -576,7 +573,7 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    close = ui.small_button("🗙").clicked();
+                    close = look::cross(ui, None).clicked();
                 });
             });
             let size = self.settings.font * 0.92;
@@ -588,7 +585,7 @@ impl App {
                 }
                 _ => {
                     let j = if tab == Tab::Server { self.ide.server.as_ref() } else { self.ide.task.as_ref() };
-                    egui::Frame::new().fill(c(s.field)).inner_margin(6.0).show(ui, |ui| match j {
+                    egui::Frame::new().fill(c(s.field)).corner_radius(look::RADIUS).inner_margin(6.0).show(ui, |ui| match j {
                         Some(j) => open = log(ui, &j.lines, size, s),
                         None => {
                             ui.weak(t("Пока ничего не запускалось.", "Nothing has been run yet."));
@@ -597,7 +594,7 @@ impl App {
                     });
                 }
             }
-        });
+        }));
         if close {
             self.ide.tab = None;
             self.refocus = true;

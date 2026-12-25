@@ -181,7 +181,7 @@ fn opens_from_the_palette_and_searches() {
 fn mouse_and_clipboard() {
     let mut t = start("mouse", "style.css");
     // On "color" of the first line: past the side panel and the numbers.
-    let at = egui::pos2(262.0 + 50.0 + 8.5 * 9.0, 32.0 + 12.0);
+    let at = egui::pos2(324.0 + 8.5 * 8.4, 91.0);
     let click = |t: &mut T, at, m| {
         t.event(Event::PointerMoved(at));
         for pressed in [true, false] {
@@ -261,6 +261,137 @@ fn big_files_stay_quick() {
 }
 
 /// The questions of a release: the address is always asked for.
+/// Coloured tabs over the sheet, each with files of its own; they come back.
+#[test]
+fn workspaces() {
+    let mut t = start("spaces", "index.html");
+    let dir = t.dir.clone();
+    t.shot("space-one");
+    t.h.get_by_label(crate::t("Новое пространство", "New workspace")).click();
+    t.h.run_steps(4);
+    t.text("Стили");
+    t.key(NO, Key::Enter);
+    t.h.run_steps(3);
+    {
+        let a = t.h.state();
+        assert_eq!((a.spaces.len(), a.space, a.active), (2, 1, crate::app::tabs::NONE));
+        assert_eq!(a.spaces[1].name, "Стили");
+    }
+    t.shot("space-empty");
+    t.h.state_mut().open(&dir.join("site/style.css"));
+    t.h.state_mut().open(&dir.join("site/src/app.ts"));
+    t.h.run_steps(3);
+    t.shot("space-two");
+    assert_eq!(t.h.state().docs.len(), 3);
+    // (A file open elsewhere is shown where it is.)
+    t.h.state_mut().open(&dir.join("site/index.html"));
+    t.h.run_steps(2);
+    assert_eq!((t.h.state().space, t.body()), (0, PAGE.to_string()));
+    t.key(Modifiers::COMMAND | Modifiers::ALT, Key::PageDown);
+    assert_eq!(t.body(), "export const port: number = 3000;\n");
+    t.key(C, Key::W);
+    assert_eq!(t.body(), "body { color: #fff }\n");
+    // Left and opened again: as it was.
+    let ctx = egui::Context::default();
+    t.h.state_mut().leave();
+    let b = App::new(&ctx, vec![]);
+    assert_eq!((b.spaces.len(), b.space, b.docs.len()), (2, 1, 2));
+    assert_eq!((b.spaces[1].name.as_str(), b.docs[b.active].path.as_ref().unwrap().ends_with("style.css")), ("Стили", true));
+    t.key(C, Key::B);
+    t.shot("space-no-side");
+    // Narrow, with more than fits.
+    for _ in 0..12 {
+        t.h.state_mut().open_space_for_test();
+    }
+    t.h.set_size(egui::vec2(640.0, 480.0));
+    t.h.run_steps(3);
+    t.shot("space-many");
+}
+
+/// What sessions were before there were workspaces.
+#[test]
+fn an_old_session_opens() {
+    let t = start("old", "index.html");
+    let f = t.dir.join("site/style.css");
+    std::fs::create_dir_all(t.dir.join("config")).unwrap();
+    std::fs::write(t.dir.join("config/session.json"), serde_json::json!({"folder": t.dir.join("site"), "open": [[t.dir.join("site/index.html"), 5], [f, 3]], "active": 1, "expanded": [], "side_hidden": false}).to_string()).unwrap();
+    let a = App::new(&egui::Context::default(), vec![]);
+    assert_eq!((a.spaces.len(), a.docs.len(), a.active, a.docs[1].b.caret().head), (1, 2, 1, 3));
+}
+
+/// A notebook run by the system's Python.
+#[test]
+fn notebook() {
+    let mut t = start("nb", "index.html");
+    let file = t.dir.join("site/work.ipynb");
+    t.h.state_mut().run_for_test(crate::keys::Cmd::NewNotebook);
+    t.h.run_steps(3);
+    t.text("x = 20");
+    t.key(NO, Key::Enter);
+    t.text("print('привет')");
+    t.key(NO, Key::Enter);
+    t.text("x + 1");
+    t.key(Modifiers::SHIFT, Key::Enter);
+    let done = |h: &mut Harness<'static, App>, n: usize| {
+        let nb = h.state().docs[h.state().active].nb.as_ref().unwrap();
+        !nb.busy() && nb.cells.iter().filter(|c| matches!(c.state, crate::notebook::State::Done { .. })).count() == n
+    };
+    t.wait_long(|h| done(h, 1));
+    // (The caret has gone on to a new cell.)
+    t.text("import time");
+    t.key(NO, Key::Enter);
+    t.text("1/0");
+    t.key(C, Key::Enter);
+    t.wait_long(|h| done(h, 2));
+    t.key(Modifiers::SHIFT, Key::Enter);
+    t.text("time.sleep(60)");
+    t.key(C, Key::Enter);
+    t.wait_long(|h| matches!(h.state().docs[h.state().active].nb.as_ref().unwrap().cells[2].state, crate::notebook::State::Runs(_)));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    t.shot("nb-running");
+    t.h.get_by_label(crate::t("Стоп", "Stop")).click();
+    t.wait_long(|h| done(h, 3));
+    {
+        let a = t.h.state_mut();
+        let (i, nb) = (a.active, a.docs[a.active].nb.as_mut().unwrap());
+        assert!(matches!(nb.cells[2].state, crate::notebook::State::Done { ok: false, ms } if ms < 20000.0));
+        // The variables have outlived all that.
+        let mut next = 5000;
+        nb.insert(3, crate::notebook::Kind::Code, &mut next);
+        nb.cells[3].b = crate::buffer::Buffer::new("x * 2");
+        nb.insert(0, crate::notebook::Kind::Text, &mut next);
+        nb.cells[0].b = crate::buffer::Buffer::new("# Проба\n\nТекст с **жирным**, *курсивом* и `кодом`:\n\n- раз\n- два\n\n| a | b |\n|---|---|\n| 1 | 2 |");
+        nb.cells[0].md_edit = false;
+        nb.run([4]);
+        a.docs[i].path = Some(file.clone());
+    }
+    t.wait_long(|h| done(h, 4));
+    t.h.run_steps(3);
+    t.shot("nb");
+    t.key(C, Key::S);
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(v["cells"][1]["outputs"][0]["text"][0], "привет\n");
+    assert_eq!(v["cells"][1]["outputs"][1]["data"]["text/plain"][0], "21");
+    assert_eq!(v["cells"][2]["outputs"][0]["ename"], "ZeroDivisionError");
+    assert_eq!(v["cells"][3]["outputs"][0]["ename"], "KeyboardInterrupt");
+    assert_eq!(v["cells"][4]["outputs"][0]["data"]["text/plain"][0], "40");
+    assert!(!t.h.state().docs[t.h.state().active].dirty());
+    // Closed and opened: the outputs are there without Python.
+    t.key(C, Key::W);
+    t.h.state_mut().open(&file);
+    t.h.run_steps(4);
+    let a = t.h.state();
+    let nb = a.docs[a.active].nb.as_ref().unwrap();
+    assert!(nb.kernel.is_none() && nb.cells.len() == 5 && nb.cells[1].has_outputs());
+    // Found through the cells.
+    t.key(C, Key::F);
+    t.text("time");
+    t.h.run_steps(3);
+    t.shot("nb-find");
+    let a = t.h.state();
+    assert_eq!(a.docs[a.active].nb.as_ref().unwrap().focus, 2);
+}
+
 #[test]
 fn release_asks_for_the_host() {
     let mut t = start("release", "index.html");
@@ -424,6 +555,97 @@ fn real_orm() {
     }
     t.shot("release-done");
     assert!(dir.join("release/shop.tar.gz").is_file());
+}
+
+/// A notebook with the project's models, pandas and pictures. Needs the
+/// network.
+#[test]
+#[ignore]
+fn real_notebook() {
+    use crate::notebook::{Kind, Shown, State};
+    let mut t = start("nbdj", "index.html");
+    let p = crate::django::Plan { parent: t.dir.clone(), name: "shop".into(), python: "3.13".into(), admin_password: "x".into(), ..Default::default() };
+    let mut steps = p.steps();
+    steps.push(crate::proc::Step::run("pip", &p.dir(), crate::proc::find("uv").unwrap(), &["pip", "install", "--python", &crate::django::python_in(&p.dir().join(".venv")).to_string_lossy(), "pandas", "matplotlib"]));
+    let mut j = crate::proc::Job::start("new", steps, &Default::default());
+    while !j.poll() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(j.done, Some(true), "{:?}", j.lines);
+    t.h.state_mut().open_for_test(&p.dir());
+    t.h.step();
+    let cells = [
+        "for i in range(3):\n    Article.objects.create(title=f'Статья {i}', slug=f's{i}', category=Category.objects.get_or_create(name='Новости')[0])\nArticle.objects.all()",
+        "Article.objects.values('category__name').annotate(n=Count('id'))",
+        "a = Article.objects.first()\na",
+        "import pandas as pd\ndf = pd.DataFrame(Article.objects.values('id', 'title'))\ndf",
+        "import matplotlib.pyplot as plt\nplt.plot([1, 3, 2])\nplt.show()",
+        "[x.title for x in Article.objects.all()]",
+        "Article.objects.get(pk=100500)",
+    ];
+    {
+        let a = t.h.state_mut();
+        a.run_for_test(crate::keys::Cmd::NewNotebook);
+        let nb = a.docs[a.active].nb.as_mut().unwrap();
+        let mut next = 9000;
+        for (i, c) in cells.iter().enumerate() {
+            nb.insert(i, Kind::Code, &mut next);
+            nb.cells[i].b = crate::buffer::Buffer::new(c);
+            nb.cells[i].s = crate::syntax::Syntax::new(crate::syntax::Lang::Python, &nb.cells[i].b.rope);
+        }
+        nb.focus = 0;
+    }
+    t.h.run_steps(3);
+    t.h.get_by_label(crate::t("Все", "All")).click();
+    let nb = |h: &Harness<'static, App>, f: &dyn Fn(&crate::notebook::Notebook) -> bool| f(h.state().docs[h.state().active].nb.as_ref().unwrap());
+    t.wait_long(|h| nb(h, &|n| !n.busy() && matches!(n.cells[6].state, State::Done { .. })));
+    t.h.run_steps(5);
+    t.shot("nb-django");
+    for i in 0..7 {
+        let a = t.h.state_mut();
+        let ctx = egui::Context::default();
+        let active = a.active;
+        let c = &mut a.docs[active].nb.as_mut().unwrap().cells[i];
+        let mut next = 20000 + i as u64 * 10;
+        c.show_outputs(&ctx, &mut next);
+        let text = |s: &Shown| if let Shown::Text { lines, .. } = s { lines.join("\n") } else { String::new() };
+        let shown = c.shown.as_ref().unwrap();
+        assert_eq!(shown.len(), 1, "{i}: {}", shown.iter().map(|s| text(&s.1)).collect::<String>());
+        match (i, &shown[0].1) {
+            (0, Shown::Table(x)) => assert!(x.rows.len() >= 3 && x.columns.contains(&"title".to_string()) && c.queried > 6),
+            (1, Shown::Table(x)) => assert_eq!(x.columns, ["category__name", "n"]),
+            (2, Shown::Table(x)) => assert!(x.rows.iter().any(|r| r[0].as_deref() == Some("title"))),
+            (3, Shown::Table(x)) => assert_eq!(x.columns, ["", "id", "title"]),
+            (4, Shown::Picture { bytes, .. }) => assert!(bytes.starts_with(b"\x89PNG")),
+            (5, s) => assert!(text(s).contains("'Статья 2'"), "{}", text(s)),
+            (6, s) => assert!(text(s).contains("DoesNotExist"), "{}", text(s)),
+            _ => panic!("{i}: another kind of output"),
+        }
+    }
+    for (i, name) in [(3, "nb-pandas"), (4, "nb-picture")] {
+        let a = t.h.state_mut();
+        let active = a.active;
+        let nb = a.docs[active].nb.as_mut().unwrap();
+        (nb.focus, nb.reveal, nb.cells[i].view.reveal) = (i, true, true);
+        nb.cells[i].sql_open = true;
+        t.h.run_steps(12);
+        t.shot(name);
+    }
+    // A project that doesn't load: said so, and Python is there all the same.
+    std::fs::write(p.dir().join("main/models.py"), "import nothing_like_this\n").unwrap();
+    t.h.get_by_label(crate::t("Заново", "Restart")).click();
+    t.h.step();
+    t.wait_long(|h| nb(h, &|n| n.kernel.as_ref().is_some_and(|k| k.about.is_some())));
+    t.h.run_steps(4);
+    t.shot("nb-broken");
+    assert!(nb(&t.h, &|n| n.kernel.as_ref().unwrap().about.as_ref().unwrap().error.as_ref().unwrap().contains("nothing_like_this")));
+    // Closed, nothing of it is left running.
+    let a = t.h.state_mut();
+    let active = a.active;
+    a.docs[active].nb.as_mut().unwrap().restart();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let left = std::process::Command::new("pgrep").args(["-f", &format!("{}/shop/.venv", t.dir.display())]).output().unwrap();
+    assert!(left.stdout.is_empty(), "{}", String::from_utf8_lossy(&left.stdout));
 }
 
 /// A whole project from the window, run and looked at. Needs the network.
