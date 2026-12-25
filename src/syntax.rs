@@ -18,6 +18,7 @@ pub enum Lang {
     Ts,
     Tsx,
     Json,
+    Python,
 }
 
 /// What a piece of code is, for its colour.
@@ -48,6 +49,7 @@ impl Lang {
             "ts" | "mts" | "cts" => Lang::Ts,
             "tsx" => Lang::Tsx,
             "json" | "jsonc" | "webmanifest" | "map" => Lang::Json,
+            "py" | "pyi" | "pyw" => Lang::Python,
             _ => Lang::Plain,
         }
     }
@@ -61,6 +63,7 @@ impl Lang {
             Lang::Ts => "TypeScript",
             Lang::Tsx => "TSX",
             Lang::Json => "JSON",
+            Lang::Python => "Python",
         }
     }
 
@@ -70,7 +73,7 @@ impl Lang {
             Lang::Html => ("<!--", "-->"),
             Lang::Css => ("/*", "*/"),
             Lang::Js | Lang::Ts | Lang::Tsx | Lang::Json => ("//", ""),
-            Lang::Plain => ("#", ""),
+            Lang::Plain | Lang::Python => ("#", ""),
         }
     }
 
@@ -83,11 +86,12 @@ impl Lang {
             Lang::Ts => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Lang::Json => tree_sitter_json::LANGUAGE.into(),
+            Lang::Python => tree_sitter_python::LANGUAGE.into(),
         })
     }
 
     fn query(self) -> Option<&'static (Query, Vec<Option<Tok>>)> {
-        static Q: [OnceLock<Option<(Query, Vec<Option<Tok>>)>>; 7] = [const { OnceLock::new() }; 7];
+        static Q: [OnceLock<Option<(Query, Vec<Option<Tok>>)>>; 8] = [const { OnceLock::new() }; 8];
         Q[self as usize]
             .get_or_init(|| {
                 use tree_sitter_javascript as js;
@@ -99,7 +103,11 @@ impl Lang {
                     Lang::Ts => [js::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY].join("\n"),
                     Lang::Tsx => [js::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY, js::JSX_HIGHLIGHT_QUERY].join("\n"),
                     Lang::Json => "(string) @string (pair key: (string) @property) (number) @number [(true) (false) (null)] @constant (comment) @comment".into(),
+                    Lang::Python => tree_sitter_python::HIGHLIGHTS_QUERY.to_string(),
                 };
+                // (The grammar's own has a method's name as a property, last.)
+                const PROP: &str = "(attribute attribute: (identifier) @property)";
+                let src = if self == Lang::Python { format!("{PROP}\n{}", src.replace(PROP, "")) } else { src };
                 let q = Query::new(&self.grammar()?, &src).expect("the grammar's own query");
                 let toks = q.capture_names().iter().map(|n| tok(n)).collect();
                 Some((q, toks))
@@ -337,6 +345,8 @@ mod tests {
         assert_eq!(at(Lang::Ts, "interface A { b: string }", "interface"), Tok::Keyword);
         assert_eq!(at(Lang::Tsx, "const a = <div id='x'/>", "div"), Tok::Tag);
         assert_eq!(at(Lang::Js, "class Foo {}", "class"), Tok::Keyword);
+        assert_eq!(at(Lang::Python, "x = Post.objects.filter(a=1)", "filter"), Tok::Function);
+        assert_eq!(at(Lang::Python, "class Post(models.Model):\n    pass", "class"), Tok::Keyword);
         assert_eq!(at(Lang::Json, "{\"a\": \"b\"}", "\"a"), Tok::Attr);
         assert_eq!(at(Lang::Json, "{\"a\": \"b\"}", "\"b"), Tok::String);
     }

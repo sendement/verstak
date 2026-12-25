@@ -73,6 +73,17 @@ impl T {
         }
         panic!("waited too long");
     }
+    fn wait_long(&mut self, mut ok: impl FnMut(&mut Harness<'static, App>) -> bool) {
+        for _ in 0..3000 {
+            self.h.step();
+            if ok(&mut self.h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        self.shot("stuck");
+        panic!("waited too long");
+    }
     fn shot(&mut self, name: &str) {
         self.h.step();
         if let Some(d) = std::env::var_os("VERSTAK_SHOT_DIR") {
@@ -247,4 +258,63 @@ fn big_files_stay_quick() {
             assert!((all / 40).as_millis() < limit, "{name}");
         }
     }
+}
+
+/// A whole project from the window, run and looked at. Needs the network.
+#[test]
+#[ignore]
+fn real_new_project() {
+    let mut t = start("django", "index.html");
+    t.key(C | Modifiers::SHIFT, Key::N);
+    t.wait_long(|h| h.state().ide.new.as_ref().is_some_and(|n| !n.plan.python.is_empty()));
+    t.shot("new");
+    let parent = t.dir.clone();
+    {
+        let p = &mut t.h.state_mut().ide.new.as_mut().unwrap().plan;
+        assert_eq!(p.parent, parent);
+        p.name = "shop".into();
+        p.admin_password = "secret-1".into();
+        p.extras = p.extras.iter().enumerate().map(|(i, _)| i == 3).collect();
+    }
+    t.h.step();
+    t.h.get_by_label(crate::t("Создать проект", "Create the project")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().ide.new.as_ref().unwrap().job.as_ref().is_some_and(|j| j.at >= 2));
+    t.shot("making");
+    t.wait_long(|h| h.state().ide.new.as_ref().unwrap().job.as_ref().unwrap().done.is_some());
+    t.shot("made");
+    t.h.get_by_label(crate::t("Открыть проект", "Open the project")).click();
+    t.h.step();
+    t.h.step();
+    assert!(t.body().contains("class Article"));
+    t.wait_long(|h| !h.state().ide.packages.is_empty());
+    // The site answers.
+    t.h.state_mut().ide.no_window();
+    t.key(NO, Key::F5);
+    t.wait_long(|h| h.state().ide.url.is_some());
+    let url = t.h.state().ide.url.clone().unwrap();
+    let get = |u: &str| ureq::get(u).call().map(|mut r| r.body_mut().read_to_string().unwrap());
+    assert!(get(&url).unwrap().contains("Проект работает"));
+    assert!(get(&format!("{url}static/site.css")).unwrap().contains("header"));
+    t.wait_long(|h| h.state().ide.server.as_ref().unwrap().lines.iter().any(|l| l.contains("GET / ")));
+    t.shot("site");
+    // The shell in the terminal is the project's Python.
+    t.key(C, Key::Backtick);
+    t.text("python -c 'import django, sys; print(\"dj\", django.VERSION[0], sys.prefix)'");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| h.state().ide.term.as_ref().unwrap().text().lines().any(|l| l.starts_with("dj ")));
+    let text = t.h.state().ide.term.as_ref().unwrap().text();
+    assert!(text.contains("shop/.venv"), "{text}");
+    t.shot("terminal");
+    t.key(Modifiers::SHIFT, Key::F5);
+    t.wait_long(|h| !h.state().ide.running());
+    assert!(get(&url).is_err(), "nothing is left on the port");
+    // Nor after the window is closed with the site running.
+    t.key(NO, Key::F5);
+    t.wait_long(|h| h.state().ide.url.is_some());
+    let url = t.h.state().ide.url.clone().unwrap();
+    assert!(get(&url).is_ok());
+    eframe::App::on_exit(t.h.state_mut(), None);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(get(&url).is_err(), "the site ends with the window");
 }

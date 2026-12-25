@@ -1,0 +1,8 @@
+body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #24292f; background: #f6f8fa }
+header { display: flex; gap: 24px; padding: 14px 24px; background: #0c4b33 }
+header a { color: #ffffff; text-decoration: none }
+main { max-width: 760px; margin: 32px auto; padding: 0 20px }
+article { margin-bottom: 20px; padding: 20px 24px; background: #ffffff; border-radius: 10px }
+article h1, article h2 { margin-top: 0 }
+small { color: #6e7781 }
+main a { color: #0c7a4f }

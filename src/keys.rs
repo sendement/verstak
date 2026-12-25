@@ -26,6 +26,12 @@ pub enum Cmd {
     Replace,
     Bigger,
     Smaller,
+    NewProject,
+    Django,
+    Run,
+    Stop,
+    Site,
+    Terminal,
     Act(Act),
 }
 
@@ -58,6 +64,12 @@ pub const ALL: &[Row] = &[
     (Cmd::Replace, "Найти и заменить", "Find and replace", &[(C, Key::H)]),
     (Cmd::Bigger, "Шрифт крупнее", "Bigger font", &[(C, Key::Plus), (C, Key::Equals)]),
     (Cmd::Smaller, "Шрифт мельче", "Smaller font", &[(C, Key::Minus)]),
+    (Cmd::NewProject, "Новый проект Django…", "New Django project…", &[(CS, Key::N)]),
+    (Cmd::Django, "Проект: запуск и пакеты", "Project: running and packages", &[(CS, Key::D)]),
+    (Cmd::Run, "Запустить сайт (или перезапустить)", "Run the site (or restart)", &[(N, Key::F5)]),
+    (Cmd::Stop, "Остановить сайт", "Stop the site", &[(Modifiers::SHIFT, Key::F5)]),
+    (Cmd::Site, "Открыть окно сайта", "Open the site's window", &[(N, Key::F6)]),
+    (Cmd::Terminal, "Терминал", "Terminal", &[(C, Key::Backtick), (N, Key::F4)]),
     (Cmd::Act(Act::Undo), "Отменить", "Undo", &[(C, Key::Z)]),
     (Cmd::Act(Act::Redo), "Вернуть", "Redo", &[(CS, Key::Z), (C, Key::Y)]),
     (Cmd::Act(Act::SelectAll), "Выделить всё", "Select all", &[(C, Key::A)]),
@@ -85,14 +97,26 @@ pub fn keys(r: &Row) -> String {
     r.3.first().map(|(m, k)| KeyboardShortcut::new(*m, *k).format(&egui::ModifierNames::NAMES, false)).unwrap_or_default()
 }
 
-/// The commands whose keys are pressed; the text's own only while it has
-/// the focus (Ctrl+Z in a field is the field's).
-pub fn pressed(ctx: &egui::Context, in_text: bool) -> Vec<Cmd> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Focus {
+    Text,
+    /// A field: Ctrl+Z there is its own.
+    Field,
+    /// Nearly every key is the shell's.
+    Terminal,
+}
+
+/// The commands whose keys are pressed, by what has the focus.
+pub fn pressed(ctx: &egui::Context, focus: Focus) -> Vec<Cmd> {
     ctx.input_mut(|i| {
         let mut v = Vec::new();
         i.events.retain(|e| {
             let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
-            let hit = ALL.iter().find(|r| r.3.iter().any(|(m, k)| k == key && modifiers.matches_exact(*m))).filter(|r| in_text || !matches!(r.0, Cmd::Act(_)));
+            let hit = ALL.iter().find(|r| r.3.iter().any(|(m, k)| k == key && modifiers.matches_exact(*m))).filter(|r| match focus {
+                Focus::Text => true,
+                Focus::Field => !matches!(r.0, Cmd::Act(_)),
+                Focus::Terminal => matches!(r.0, Cmd::Terminal | Cmd::Run | Cmd::Stop | Cmd::Site),
+            });
             v.extend(hit.map(|r| r.0));
             hit.is_none()
         });

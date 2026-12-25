@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+  <h1>Статьи</h1>
+  {% for article in article_list %}
+    <article>
+      <h2><a href="{{ article.get_absolute_url }}">{{ article.title }}</a></h2>
+      <small>{{ article.category }} · {{ article.created|date:"d.m.Y" }}</small>
+      <p>{{ article.text|truncatewords:30 }}</p>
+    </article>
+  {% empty %}
+    <p>Пока ничего нет. Добавьте статью в админке.</p>
+  {% endfor %}
+  {% if is_paginated %}
+    <nav>
+      {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}">Назад</a>{% endif %}
+      {{ page_obj.number }} / {{ paginator.num_pages }}
+      {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}">Дальше</a>{% endif %}
+    </nav>
+  {% endif %}
+{% endblock %}

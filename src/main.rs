@@ -4,11 +4,14 @@
 mod actions;
 mod app;
 mod buffer;
+mod django;
 mod emmet;
 mod files;
 mod fonts;
 mod keys;
+mod proc;
 mod syntax;
+mod term;
 mod themes;
 #[cfg(test)]
 mod ui_tests;

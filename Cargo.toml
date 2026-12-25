@@ -25,6 +25,12 @@ trash = "5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "7"
+tree-sitter-python = "0.25"
+portable-pty = "0.9"
+vt100 = "0.18.1"
+getrandom = "0.3"
+ureq = { version = "3", features = ["json"] }
+anyhow = "1.0.105"
 
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
@@ -36,3 +42,6 @@ strip = true
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.192"

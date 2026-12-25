@@ -216,7 +216,12 @@ impl Ed<'_> {
             let lead = e.b.slice(e.b.line_start(l)..e.b.line_indent(l).min(p));
             let (prev, next) = (e.b.before(p), e.b.char(r.end));
             let split = matches!((prev, next), (Some('{'), Some('}')) | (Some('('), Some(')')) | (Some('['), Some(']'))) || (prev == Some('>') && next == Some('<') && e.b.char(r.end + 1) == Some('/'));
-            let deeper = split || matches!(prev, Some('{' | '(' | '['));
+            let py = e.lang(p) == Lang::Python && !e.s.in_text(e.b.rope.char_to_byte(p));
+            let deeper = split || matches!(prev, Some('{' | '(' | '[')) || (py && prev == Some(':'));
+            // (Python: nothing more comes after these in their block.)
+            let word = e.b.slice(e.b.line_indent(l).min(p)..p);
+            let over = py && !deeper && ["return", "pass", "break", "continue", "raise"].contains(&word.split_whitespace().next().unwrap_or(""));
+            let lead = if over && !word.ends_with([',', '\\']) { lead.strip_suffix(e.unit).unwrap_or(&lead).to_string() } else { lead };
             let mut s = format!("\n{lead}{}", if deeper { e.unit } else { "" });
             let at = s.chars().count();
             if split {
@@ -738,6 +743,8 @@ mod tests {
         assert_eq!(typing(Lang::Html, "¦", "<br>it's"), "<br>it's¦");
         assert_eq!(typing(Lang::Tsx, "const a: Array¦", "<X>"), "const a: Array<X>¦");
         assert_eq!(typing(Lang::Js, "    ¦", "⌫"), "  ¦");
+        assert_eq!(typing(Lang::Python, "¦", "def f():\nreturn 1\nx"), "def f():\n  return 1\nx¦");
+        assert_eq!(typing(Lang::Python, "¦", "a = \"\"\"x"), "a = \"\"\"x¦");
     }
 
     #[test]

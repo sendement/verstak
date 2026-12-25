@@ -12,6 +12,9 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::{Deserialize, Serialize};
 
+#[path = "ide.rs"]
+pub mod ide;
+
 use crate::actions::{Ed, Find, indent_of, pattern};
 use crate::buffer::{Buffer, Caret};
 use crate::files::{self, Entry, Hit};
@@ -92,6 +95,7 @@ impl Doc {
 enum Side {
     Files,
     Search,
+    Django,
 }
 
 enum Ask {
@@ -126,6 +130,8 @@ struct Search {
 enum Pick {
     Folder(PathBuf),
     File(PathBuf),
+    /// Where a new project goes.
+    Parent(PathBuf),
     Save(u64, PathBuf),
 }
 
@@ -157,6 +163,7 @@ pub struct App {
     left: bool,
     /// When the last frame began (paced by hand: no vsync, see main.rs).
     frame: Instant,
+    pub ide: ide::Ide,
 }
 
 impl App {
@@ -189,6 +196,7 @@ impl App {
             branch: None,
             left: false,
             frame: Instant::now(),
+            ide: ide::Ide::default(),
         };
         a.look(ctx);
         let folder = args.iter().find(|p| p.is_dir()).cloned();
@@ -262,6 +270,7 @@ impl App {
         self.dirs.clear();
         self.expanded.clear();
         self.search.hits.clear();
+        self.ide.moved(&f);
         self.folder = Some(f);
         self.side.get_or_insert(Side::Files);
     }
@@ -469,6 +478,12 @@ impl App {
                 self.settings.font = (self.settings.font + if cmd == Cmd::Bigger { 1.0 } else { -1.0 }).clamp(7.0, 40.0);
                 save("settings.json", &self.settings);
             }
+            Cmd::NewProject => self.new_project(ctx),
+            Cmd::Django => self.side = Some(Side::Django),
+            Cmd::Run => self.start_server(ctx),
+            Cmd::Stop => self.stop_server(),
+            Cmd::Site => self.open_site(ctx),
+            Cmd::Terminal => self.toggle_terminal(ctx),
             Cmd::Act(a) => {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.ed().act(a);
@@ -507,6 +522,11 @@ impl App {
                 match p {
                     Pick::Folder(f) => self.open_folder(f, ctx),
                     Pick::File(f) => _ = self.open(&f),
+                    Pick::Parent(f) => {
+                        if let Some(n) = &mut self.ide.new {
+                            n.plan.parent = f;
+                        }
+                    }
                     Pick::Save(id, p) => {
                         if let Some(i) = self.pos(id) {
                             let d = &mut self.docs[i];
@@ -561,16 +581,25 @@ impl App {
             }
         }
         let ed_id = |d: &Doc| Id::new(("text", d.id));
-        let blocked = self.ask.is_some() || self.palette.is_some();
+        self.ide_news(&ctx);
+        let blocked = self.ask.is_some() || self.palette.is_some() || self.ide.new.is_some();
         if !blocked {
             let in_text = self.docs.get(self.active).is_some_and(|d| ctx.memory(|m| m.has_focus(ed_id(d))));
-            for cmd in keys::pressed(&ctx, in_text) {
+            let focus = if in_text {
+                keys::Focus::Text
+            } else if ctx.memory(|m| m.has_focus(crate::term::id())) {
+                keys::Focus::Terminal
+            } else {
+                keys::Focus::Field
+            };
+            for cmd in keys::pressed(&ctx, focus) {
                 self.run(cmd, &ctx);
             }
         }
         let s = self.scheme();
         let back = egui::Frame::new().fill(c(s.back)).inner_margin(egui::Margin::symmetric(8, 4));
         egui::Panel::bottom("status").frame(back).show_separator_line(false).show(ui, |ui| self.status(ui));
+        self.bottom_ui(ui);
         if self.side.is_some() {
             egui::Panel::left("side").resizable(true).default_size(250.0).frame(back.inner_margin(egui::Margin::symmetric(6, 6))).show(ui, |ui| self.side_ui(ui));
         }
@@ -605,6 +634,7 @@ impl App {
             let Doc { b, s, view, .. } = d;
             view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
         });
+        self.new_ui(&ctx);
         self.palette_ui(&ctx);
         self.ask_ui(&ctx);
         if let Some((text, when)) = &self.note {
@@ -626,7 +656,7 @@ impl App {
             ui.add_space(ui.available_height() * 0.3);
             ui.label(RichText::new("Verstak").size(30.0).strong());
             ui.add_space(12.0);
-            for cmd in [Cmd::OpenFolder, Cmd::QuickOpen, Cmd::NewTab, Cmd::Commands] {
+            for cmd in [Cmd::NewProject, Cmd::OpenFolder, Cmd::QuickOpen, Cmd::NewTab, Cmd::Commands] {
                 let r = keys::ALL.iter().find(|r| r.0 == cmd).unwrap();
                 if ui.add_sized([300.0, 28.0], egui::Button::new(keys::name(r)).shortcut_text(keys::keys(r))).clicked() {
                     self.run(cmd, &ctx);
@@ -641,6 +671,7 @@ impl App {
                 ui.weak(format!("git: {b}"));
                 ui.separator();
             }
+            self.server_light(ui);
             let Some(d) = self.docs.get(self.active) else { return };
             if let Some(p) = &d.path {
                 let p = self.folder.as_ref().and_then(|f| p.strip_prefix(f).ok()).unwrap_or(p);
@@ -795,7 +826,7 @@ impl App {
 
     fn side_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (side, name) in [(Side::Files, t("Файлы", "Files")), (Side::Search, t("Поиск", "Search"))] {
+            for (side, name) in [(Side::Files, t("Файлы", "Files")), (Side::Search, t("Поиск", "Search")), (Side::Django, t("Проект", "Project"))] {
                 if ui.selectable_label(self.side == Some(side), name).clicked() {
                     self.side = Some(side);
                     self.search.focus = side == Side::Search;
@@ -806,12 +837,16 @@ impl App {
         match (self.side, self.folder.clone()) {
             (_, None) => {
                 ui.weak(t("Папка не открыта.", "No folder is open."));
+                let ctx = ui.ctx().clone();
                 if ui.button(t("Открыть папку…", "Open a folder…")).clicked() {
-                    let ctx = ui.ctx().clone();
                     self.run(Cmd::OpenFolder, &ctx);
+                }
+                if ui.button(t("Новый проект Django…", "New Django project…")).clicked() {
+                    self.run(Cmd::NewProject, &ctx);
                 }
             }
             (Some(Side::Search), Some(f)) => self.search_ui(ui, f),
+            (Some(Side::Django), Some(f)) => self.django_ui(ui, f),
             (_, Some(f)) => {
                 let r = ui.add(egui::Label::new(RichText::new(f.file_name().unwrap_or_default().to_string_lossy()).strong()).sense(Sense::click())).on_hover_text(f.to_string_lossy());
                 r.context_menu(|ui| self.entry_menu(ui, &f, true, true));
@@ -1238,6 +1273,7 @@ fn badge(p: &egui::Painter, at: egui::Pos2, name: &str, _tree: bool, s: &Scheme)
         "jsx" | "tsx" => ("⚛", [70, 180, 210]),
         "ts" | "mts" | "cts" => ("TS", [70, 135, 210]),
         "json" | "jsonc" => ("{}", [170, 160, 80]),
+        "py" => ("Py", [90, 150, 210]),
         "vue" => ("V", [65, 184, 131]),
         "svelte" => ("S", [255, 90, 40]),
         "md" => ("M", [120, 150, 180]),
@@ -1248,6 +1284,11 @@ fn badge(p: &egui::Painter, at: egui::Pos2, name: &str, _tree: bool, s: &Scheme)
 }
 
 impl eframe::App for App {
+    /// Nothing started here is left running.
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.ide = ide::Ide::default();
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         if !cfg!(test) {
             const LEAST: Duration = Duration::from_millis(6);
