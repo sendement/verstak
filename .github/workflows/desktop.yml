@@ -57,7 +57,8 @@ jobs:
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
       - name: Test
-        run: cargo test --release --locked --target "$(rustc -vV | sed -n 's/^host: //p')" -- --skip ui_tests
+        run: |
+          cargo test --release --locked --target "$(rustc -vV | sed -n 's/^host: //p')" -- --skip ui_tests
       - name: Package
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
