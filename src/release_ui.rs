@@ -68,7 +68,7 @@ impl App {
                 let f = m.r.file();
                 let size = std::fs::metadata(&f).map_or(0, |x| x.len());
                 ui.label(RichText::new(f.to_string_lossy()).strong());
-                ui.weak(format!("{:.1} {}", size as f64 / 1e6, t("МБ", "MB")));
+                ui.weak(if size < 1_000_000 { format!("{} {}", size.div_ceil(1000), t("КБ", "KB")) } else { format!("{:.1} {}", size as f64 / 1e6, t("МБ", "MB")) });
                 ui.add_space(6.0);
                 for (what, cmd) in m.r.howto() {
                     ui.weak(what);

@@ -299,7 +299,7 @@ impl Release {
         if db {
             s += "    depends_on:\n      db:\n        condition: service_healthy\n";
         }
-        s += &format!("\n  web:\n    image: docker.io/library/{}\n    restart: unless-stopped\n    ports:\n      - \"{}:80\"\n", if nginx { "nginx:1.29-alpine" } else { "httpd:2.4-alpine" }, self.port.trim());
+        s += &format!("\n  web:\n    image: docker.io/library/{}\n    restart: unless-stopped\n    ports:\n      - \"{}:80\"\n", if nginx { "nginx:stable-alpine" } else { "httpd:2.4-alpine" }, self.port.trim());
         if self.https {
             s += "      - \"443:443\"\n";
         }
