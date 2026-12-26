@@ -355,6 +355,13 @@ impl App {
         Some(t)
     }
 
+    /// A command for the user to see through.
+    pub(super) fn type_in_terminal(&mut self, line: &str, ctx: &egui::Context) {
+        if let Some(t) = self.terminal(ctx) {
+            t.send(&format!("{line}\r"));
+        }
+    }
+
     pub(super) fn task(&mut self, title: &str, steps: Vec<Step>, ctx: &egui::Context) {
         if self.ide.busy() {
             self.say(t("Ещё выполняется прошлая команда", "The last command is still running"));

@@ -27,6 +27,8 @@ pub struct What {
     /// The file is on the disk.
     pub file: bool,
     pub cell: bool,
+    /// From the last commit's.
+    pub differs: bool,
 }
 
 fn item(ui: &mut Ui, name: &str, keys: &str, on: bool) -> bool {
@@ -96,6 +98,9 @@ pub fn text(resp: &Response, b: &Buffer, view: &mut View, w: What) -> Option<Cho
         cmd(ui, &mut out, Cmd::Search, t("Найти в проекте", "Find in the project"), true);
         if w.file {
             ui.separator();
+            if w.differs {
+                cmd(ui, &mut out, Cmd::CompareFile, t("Сравнить с последним коммитом", "Compare with the last commit"), true);
+            }
             if ui.button(t("Скопировать путь", "Copy the path")).clicked() {
                 out = Some(Chosen::CopyPath);
             }

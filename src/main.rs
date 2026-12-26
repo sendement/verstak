@@ -4,10 +4,12 @@
 mod actions;
 mod app;
 mod buffer;
+mod compare;
 mod django;
 mod emmet;
 mod files;
 mod fonts;
+mod git;
 mod icons;
 mod keys;
 mod look;

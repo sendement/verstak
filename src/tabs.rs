@@ -308,6 +308,7 @@ impl App {
                     let spot = Rect::from_center_size(at, vec2(16.0, 16.0));
                     match doc {
                         None => crate::icons::paint(ui, spot, Ic::Models, 14.0, look::VIOLET),
+                        Some(i) if self.docs[i].cmp.is_some() => crate::icons::paint(ui, spot, Ic::Compare, 14.0, look::ORANGE),
                         Some(i) if self.docs[i].nb.is_some() => crate::icons::paint(ui, spot, Ic::Notebook, 14.0, look::TEAL),
                         Some(_) => badge(ui.painter(), at, name, false, s),
                     }
@@ -412,6 +413,7 @@ impl App {
             for (side, ic, tip, c) in [
                 (Side::Files, Ic::Files, t("Файлы   Ctrl+Shift+E", "Files   Ctrl+Shift+E"), Cmd::Files),
                 (Side::Search, Ic::Search, t("Поиск по проекту   Ctrl+Shift+F", "Search the project   Ctrl+Shift+F"), Cmd::Search),
+                (Side::Git, Ic::Branch, t("Git: изменения и история   Ctrl+Shift+G", "Git: changes and history   Ctrl+Shift+G"), Cmd::Git),
                 (Side::Django, Ic::Project, t("Проект: запуск и пакеты   Ctrl+Shift+D", "Project: running and packages   Ctrl+Shift+D"), Cmd::Django),
             ] {
                 if look::icon(ui, ic, self.side == Some(side), tip).clicked() {

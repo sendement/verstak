@@ -338,7 +338,7 @@ impl Buffer {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A small generator: the same run every time.

@@ -11,6 +11,7 @@ use regex::Regex;
 
 use crate::actions::{Act, Ed, Find};
 use crate::buffer::{Buffer, Caret};
+use crate::git::Hunk;
 use crate::syntax::{Lang, Tok};
 use crate::themes::{Scheme, c, mix};
 
@@ -51,6 +52,8 @@ pub struct View {
     /// The places of the word at a resting caret, or of what's picked: for
     /// this state of the text and this place.
     same: Option<((u64, Range<usize>), Vec<Range<usize>>)>,
+    /// The sign of a change clicked (which), and where to tell about it.
+    pub change: Option<(usize, Pos2)>,
     /// Scrolled by the line numbers' side, next frame.
     push: f32,
     #[cfg(test)]
@@ -80,6 +83,10 @@ pub struct Cx<'a> {
     pub marks: &'a [Mark],
     /// As high as its text, scrolled by what it's in (a notebook's cell).
     pub fit: bool,
+    /// Lines changed since the last commit.
+    pub changes: &'a [Hunk],
+    /// Lines on a ground of their own colour (a merge's conflicts).
+    pub tints: &'a [(Range<usize>, Color32)],
 }
 
 /// A place underlined with a wave.
@@ -305,6 +312,18 @@ impl View {
         self.gutter(ui, ed.b, cx, Rect::from_min_max(whole.min, pos2(area.left(), whole.bottom())), cw, row, &font);
         self.paint_kept(ui, ed, cx, whole, area, row, &font, cw);
         self.numbers(ui, id, ed, Rect::from_min_max(whole.min, pos2(area.left() - cw * 0.5, whole.bottom())), row);
+        if !cx.changes.is_empty() {
+            // (Over the numbers' own place, by the text.)
+            let r = Rect::from_min_max(whole.min, pos2(area.left(), whole.bottom()));
+            if let Some(q) = ui.input(|i| i.pointer.hover_pos()).filter(|q| r.contains(*q) && !self.stuck.iter().any(|x| x.1.contains(*q)))
+                && let Some(k) = self.change_at(cx, r, row, q)
+            {
+                let strip = ui.interact(Rect::from_min_max(pos2(r.right() - 9.0, r.top()), r.max), id.with("changes"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if strip.clicked() {
+                    self.change = Some((k, pos2(r.right(), r.top() + cx.changes[k].new.end as f32 * row - self.scroll.y)));
+                }
+            }
+        }
         if out.inner.hovered() {
             let turn = ui.input(|i| i.zoom_delta());
             if turn != 1.0 {
@@ -473,7 +492,10 @@ impl View {
             let len = end - start;
             self.width = self.width.max(if line.long { len as f32 * cw } else { line.galley.size().x } + cw * 6.0);
             let band = |a: f32, z: f32| Rect::from_min_max(pos2(rect.left() + a, y), pos2(rect.left() + z, y + row));
-            if l == main_line && focused && main.empty() {
+            for (_, col) in cx.tints.iter().filter(|x| x.0.contains(&l)) {
+                back.push(egui::Shape::rect_filled(Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + row)), 0.0, *col));
+            }
+            if l == main_line && focused && main.empty() && !cx.tints.iter().any(|x| x.0.contains(&l)) {
                 back.push(egui::Shape::rect_filled(Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + row)), 0.0, mix(field, c(s.text), 0.045)));
             }
             // Indentation's thin lines (an empty line has the last one's).
@@ -591,6 +613,28 @@ impl View {
             }
             p.text(pos2(rect.right() - cw * 1.5, y), Align2::RIGHT_CENTER, l + 1, FontId::new(font.size * 0.9, font.family.clone()), col);
         }
+        // Changed since the last commit: a strip by the text; gone: a corner.
+        let over = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q)).and_then(|q| self.change_at(cx, rect, row, q));
+        for (k, h) in cx.changes.iter().enumerate().filter(|(_, h)| h.new.start <= last && h.new.end >= first) {
+            let at = |l: usize| rect.top() + l as f32 * row - self.scroll.y;
+            let wide = if over == Some(k) { 5.0 } else { 3.0 };
+            if h.new.is_empty() {
+                let (x, y, w) = (rect.right() - 5.0, at(h.new.start), wide + 2.0);
+                p.add(egui::Shape::convex_polygon(vec![pos2(x, y - w), pos2(x + w, y), pos2(x, y + w)], crate::look::RED, Stroke::NONE));
+            } else {
+                let col = if h.old.is_empty() { crate::look::GREEN } else { crate::look::BLUE };
+                p.rect_filled(Rect::from_min_max(pos2(rect.right() - 4.0, at(h.new.start) + 1.0), pos2(rect.right() - 4.0 + wide, at(h.new.end) - 1.0)), 1.0, col);
+            }
+        }
+    }
+
+    /// Which change's sign is there.
+    fn change_at(&self, cx: &Cx, rect: Rect, row: f32, q: Pos2) -> Option<usize> {
+        if q.x < rect.right() - 9.0 {
+            return None;
+        }
+        let y = (q.y - rect.top() + self.scroll.y) / row;
+        cx.changes.iter().position(|h| if h.new.is_empty() { (y - h.new.start as f32).abs() < 0.4 } else { y >= h.new.start as f32 && y < h.new.end as f32 })
     }
 
     #[cfg(test)]

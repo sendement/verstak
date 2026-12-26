@@ -23,6 +23,7 @@ icons! {
     Terminal "terminal", Site "site", Release "release", Notebook "notebook", Copy "copy", Trash "trash", Up "up", Down "down", Grip "grip",
     Restart "restart", Commands "commands", Look "look",
     Clear "clear", Plus "plus", Undo "undo",
+    Branch "branch", Refresh "refresh", Push "push", Pull "pull", More "more", Compare "compare",
 }
 
 pub fn image(ic: Ic, size: f32, tint: Color32) -> egui::Image<'static> {

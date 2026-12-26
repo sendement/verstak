@@ -1911,15 +1911,39 @@ fn replace(d: &mut Doc, text: &str) {
     if old == text {
         return;
     }
-    let diff = similar::TextDiff::from_lines(old.as_str(), text.as_str());
-    let new: Vec<&str> = text.split_inclusive('\n').collect();
-    let edits = diff.ops().iter().filter(|o| o.tag() != similar::DiffTag::Equal).map(|o| (d.b.line_start(o.old_range().start)..d.b.line_start(o.old_range().end), new[o.new_range()].concat())).collect();
+    let edits = line_edits(&d.b.rope, &old, &text);
     d.ed().around_carets(edits);
+}
+
+/// What to replace (by characters) to have `text` instead of `old`.
+fn line_edits(r: &ropey::Rope, old: &str, text: &str) -> Vec<(Range<usize>, String)> {
+    let one = |h: &crate::git::Hunk| {
+        let (x, s) = crate::git::undo(text, old, h);
+        (r.byte_to_char(x.start)..r.byte_to_char(x.end), s)
+    };
+    crate::git::hunks(text, old).iter().map(one).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_state_line_by_line() {
+        let mut rnd = crate::buffer::tests::rng(11);
+        for _ in 0..3000 {
+            let mut make = || (0..rnd(7)).map(|_| ["я", "b", "", "c"][rnd(4)]).collect::<Vec<_>>().join("\n");
+            let (a, b) = (make(), make());
+            let mut r = ropey::Rope::from_str(&a);
+            let edits = line_edits(&r, &a, &b);
+            assert!(edits.windows(2).all(|w| w[0].0.end <= w[1].0.start), "{a:?} {b:?} {edits:?}");
+            for (x, s) in edits.into_iter().rev() {
+                r.remove(x.clone());
+                r.insert(x.start, &s);
+            }
+            assert_eq!(r.to_string(), b, "{a:?}");
+        }
+    }
 
     #[test]
     fn names_fit() {

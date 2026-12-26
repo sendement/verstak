@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "assist.rs"]
 pub mod assist;
+#[path = "git_ui.rs"]
+pub mod git_ui;
 #[path = "ide.rs"]
 pub mod ide;
 #[path = "orm.rs"]
@@ -97,6 +99,10 @@ pub struct Doc {
     pub space: u64,
     /// A notebook: its cells instead of the text.
     pub nb: Option<Notebook>,
+    /// Two states of a file next to each other; there's no text to edit.
+    pub cmp: Option<Box<crate::compare::Compare>>,
+    /// What's changed in the text since the last commit.
+    pub since: git_ui::Since,
     pub path: Option<PathBuf>,
     pub b: Buffer,
     pub s: Syntax,
@@ -110,6 +116,9 @@ pub struct Doc {
 
 impl Doc {
     fn name(&self) -> String {
+        if let Some(c) = &self.cmp {
+            return c.name().into();
+        }
         self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t("Без имени", "Untitled").into())
     }
     pub fn ed(&mut self) -> Ed<'_> {
@@ -142,6 +151,7 @@ impl Doc {
 enum Side {
     Files,
     Search,
+    Git,
     Django,
 }
 
@@ -155,6 +165,12 @@ enum Ask {
     Delete(PathBuf),
     /// A new file or folder in the folder, or a new name for the path.
     Name { at: PathBuf, folder: bool, rename: bool, text: String, fresh: bool },
+    /// Files to be as in the last commit.
+    Discard(Vec<crate::git::File>),
+    /// A new branch, from that commit or from here.
+    Branch { from: Option<String>, text: String, fresh: bool },
+    /// Where the repository's to be sent.
+    Remote { url: String, fresh: bool },
 }
 
 struct Palette {
@@ -224,6 +240,7 @@ pub struct App {
     frame: Instant,
     pub ide: ide::Ide,
     pub assist: assist::Assist,
+    pub git: git_ui::Git,
 }
 
 impl App {
@@ -264,6 +281,7 @@ impl App {
             frame: Instant::now(),
             ide: ide::Ide::default(),
             assist: assist::Assist::default(),
+            git: git_ui::Git::default(),
         };
         a.look(ctx);
         a.new_space(String::new(), None);
@@ -359,6 +377,7 @@ impl App {
         self.search.hits.clear();
         self.ide.moved(&f);
         self.assist.moved();
+        self.git = git_ui::Git::default();
         self.folder = Some(f);
         self.treed = None;
         self.side = Some(Side::Files);
@@ -387,6 +406,34 @@ impl App {
     }
 
     #[cfg(test)]
+    pub fn look_for_test(&self, ctx: &egui::Context) {
+        self.look(ctx);
+    }
+
+    #[cfg(test)]
+    pub fn refocus_for_test(&mut self) {
+        self.refocus = true;
+    }
+
+    #[cfg(test)]
+    pub fn git_do_for_test(&mut self, what: &str) {
+        use git_ui::Do;
+        let (w, arg) = what.split_once(' ').unwrap_or((what, ""));
+        let d = match w {
+            "undo" => Do::Undo,
+            "branch" => Do::AskBranch(None),
+            "commit" => Do::Commit { push: false },
+            "switch" => Do::Switch(arg.into()),
+            "merge" => Do::Merge(arg.into()),
+            "push" => Do::Push,
+            "fetch" => Do::Fetch,
+            "pull" => Do::Pull,
+            _ => unreachable!(),
+        };
+        self.git_do(d, &egui::Context::default());
+    }
+
+    #[cfg(test)]
     pub fn open_file_for_test(&mut self, f: &Path) {
         self.open(f);
     }
@@ -395,7 +442,7 @@ impl App {
         let b = Buffer::new(&t.text);
         let s = Syntax::new(path.as_deref().map_or(Lang::Plain, Lang::of), &b.rope);
         let unit = indent_of(&b, &" ".repeat(self.settings.tab.clamp(1, 8)));
-        self.docs.push(Doc { id: self.next, space: self.here(), nb: None, path, b, s, view: View::default(), unit, crlf: t.crlf, time: t.time, differs: false });
+        self.docs.push(Doc { id: self.next, space: self.here(), nb: None, cmp: None, since: git_ui::Since::default(), path, b, s, view: View::default(), unit, crlf: t.crlf, time: t.time, differs: false });
         self.next += 1;
         self.active = self.docs.len() - 1;
         self.ide.orm.front = false;
@@ -418,6 +465,7 @@ impl App {
                 if let [i] = self.docs_in(self.here())[..]
                     && self.docs[i].path.is_none()
                     && self.docs[i].nb.is_none()
+                    && self.docs[i].cmp.is_none()
                     && self.docs[i].b.len() == 0
                 {
                     self.docs.remove(i);
@@ -484,6 +532,7 @@ impl App {
                     n.saved();
                 }
                 self.assist_saved();
+                self.git.soon();
                 true
             }
             Err(e) => {
@@ -580,6 +629,10 @@ impl App {
 
     fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         let dir = self.folder.clone();
+        // (A comparison isn't edited, saved or searched.)
+        if self.docs.get(self.active).is_some_and(|d| d.cmp.is_some()) && !self.ide.orm.front && matches!(cmd, Cmd::Act(_) | Cmd::Save | Cmd::SaveAs | Cmd::Find | Cmd::Replace | Cmd::GotoLine | Cmd::RunCell | Cmd::RunCellNext | Cmd::Hints | Cmd::Define | Cmd::References | Cmd::Rename | Cmd::Fixes | Cmd::Format | Cmd::NextWrong | Cmd::PrevWrong) {
+            return;
+        }
         match cmd {
             Cmd::OpenFolder => {
                 let d = self.chooser(dir.as_deref());
@@ -660,6 +713,21 @@ impl App {
             Cmd::RunCell | Cmd::RunCellNext => self.run_cell(ctx, cmd == Cmd::RunCellNext),
             Cmd::NewProject => self.new_project(ctx),
             Cmd::Django => self.side = Some(Side::Django),
+            Cmd::Git => {
+                self.side = Some(Side::Git);
+                self.git.soon();
+            }
+            Cmd::GitPull => {
+                self.side = Some(Side::Git);
+                self.git_do(git_ui::Do::Pull, ctx);
+            }
+            Cmd::GitPush => {
+                self.side = Some(Side::Git);
+                self.git_do(git_ui::Do::Push, ctx);
+            }
+            Cmd::GitBranch => self.git_do(git_ui::Do::AskBranch(None), ctx),
+            Cmd::CompareFile => self.compare_file(ctx),
+            Cmd::NextChange | Cmd::PrevChange => self.go_change(cmd == Cmd::PrevChange),
             Cmd::Run => self.start_server(ctx),
             Cmd::Stop => self.stop_server(),
             Cmd::Site => self.open_site(ctx),
@@ -778,6 +846,7 @@ impl App {
         self.notebook_news();
         self.orm_news(&ctx);
         self.assist_news(&ctx);
+        self.git_news(&ctx);
         if self.ask.is_none() && self.palette.is_none() {
             self.choices_keys(&ctx);
         }
@@ -855,6 +924,7 @@ impl App {
         self.orm_dialogs(&ctx);
         self.release_ui(&ctx);
         self.choices_ui(&ctx);
+        self.peek_ui(&ctx);
         self.palette_ui(&ctx);
         self.ask_ui(&ctx);
         if let Some((text, when)) = &self.note {
@@ -902,10 +972,17 @@ impl App {
                 return;
             }
         }
+        if self.docs[self.active].cmp.is_some() {
+            self.refocus = false;
+            self.compare_ui(ui);
+            return;
+        }
+        self.conflicts_ui(ui);
         self.offer_ui(ui);
         let ctx = ui.ctx().clone();
         self.assist_keys(&ctx);
         let marks = self.marks();
+        let tints = self.text_tints();
         let d = &mut self.docs[self.active];
         if d.nb.is_some() {
             self.notebook_ui(ui);
@@ -918,13 +995,14 @@ impl App {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let unit = d.unit.clone();
-        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false };
+        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false, changes: &d.since.hunks, tints: &tints };
         let Doc { b, s, view, .. } = d;
         let r = view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
         let lang = s.lang;
+        let differs = !d.since.hunks.is_empty();
         let at = s.lang_at(b.rope.char_to_byte(b.caret().head));
         let known = self.assist.knows(at);
-        let chosen = crate::menu::text(&r, b, view, crate::menu::What { lang, known, file: d.path.is_some(), cell: false });
+        let chosen = crate::menu::text(&r, b, view, crate::menu::What { lang, known, file: d.path.is_some(), cell: false, differs });
         self.chosen(chosen, &ctx);
         self.assist_text(&ctx);
     }
@@ -968,12 +1046,9 @@ impl App {
 
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            if let Some(b) = &self.branch {
-                ui.weak(format!("git: {b}"));
-                ui.separator();
-            }
+            self.git_light(ui);
             self.server_light(ui);
-            let Some(d) = self.docs.get(self.active).filter(|_| !self.ide.orm.front) else { return };
+            let Some(d) = self.docs.get(self.active).filter(|d| !self.ide.orm.front && d.cmp.is_none()) else { return };
             if let Some(p) = &d.path {
                 let p = self.folder.as_ref().and_then(|f| p.strip_prefix(f).ok()).unwrap_or(p);
                 ui.weak(p.to_string_lossy());
@@ -1101,6 +1176,7 @@ impl App {
             }
             (Some(Side::Search), Some(f)) => self.search_ui(ui, f),
             (Some(Side::Django), Some(f)) => self.django_ui(ui, f),
+            (Some(Side::Git), Some(_)) => self.git_ui(ui),
             (_, Some(f)) => {
                 let r = ui.add(egui::Label::new(RichText::new(f.file_name().unwrap_or_default().to_string_lossy()).strong()).sense(Sense::click())).on_hover_text(f.to_string_lossy());
                 r.context_menu(|ui| self.entry_menu(ui, &f, true, true));
@@ -1129,6 +1205,7 @@ impl App {
         let here = self.docs.get(self.active).and_then(|d| d.path.clone());
         for e in entries {
             let col = c(if e.name.starts_with('.') || e.name == "node_modules" { s.weak } else { s.text });
+            let col = self.git.colours.get(&e.path).map_or(col, |h| mix(col, git_ui::colour(*h), if e.dir { 0.4 } else { 0.6 }));
             let g = ui.painter().layout_no_wrap(e.name.clone(), FontId::proportional(13.0), col);
             let x = depth as f32 * 14.0;
             let (r, resp) = ui.allocate_exact_size(vec2((x + g.size().x + 40.0).max(ui.available_width()), 23.0), Sense::click());
@@ -1187,6 +1264,10 @@ impl App {
             }
         }
         ui.separator();
+        if !dir && self.differs(path) && ui.button(t("Сравнить с последним коммитом", "Compare with the last commit")).clicked() && self.open(path) {
+            let ctx = ui.ctx().clone();
+            self.compare_file(&ctx);
+        }
         if ui.button(t("Скопировать путь", "Copy the path")).clicked() {
             ui.ctx().copy_text(path.to_string_lossy().into_owned());
         }
@@ -1395,6 +1476,7 @@ impl App {
             No,
         }
         let mut did = Did::Wait;
+        let branch = matches!(ask, Ask::Branch { .. });
         let name = |id: &u64| self.pos(*id).map(|i| self.docs[i].name()).unwrap_or_default();
         let modal = egui::Modal::new("ask".into()).show(ctx, |ui| {
             ui.set_width(400.0);
@@ -1446,6 +1528,25 @@ impl App {
                         did = Did::Yes;
                     }
                     (String::new(), t("Готово", "Done"), None)
+                }
+                Ask::Discard(f) => {
+                    let what = if let [f] = &f[..] { format!("«{}»", f.path) } else { format!("{}: {}", t("файлы", "files"), f.len()) };
+                    (format!("{} {what}? {}", t("Вернуть к последнему коммиту", "Back to the last commit:"), t("Нынешнее содержимое попадёт в корзину.", "What's in there now goes to the trash.")), t("Вернуть", "Restore"), None)
+                }
+                Ask::Branch { text, fresh, .. } | Ask::Remote { url: text, fresh } => {
+                    ui.label(if branch { t("Имя новой ветки", "The new branch's name") } else { t("Адрес пустого репозитория на сервере (GitHub, GitLab…)", "The address of an empty repository on the server (GitHub, GitLab…)") });
+                    let r = ui.add(egui::TextEdit::singleline(text).id(Id::new("name")).hint_text(if branch { "" } else { "git@github.com:me/site.git" }).desired_width(f32::INFINITY));
+                    if std::mem::take(fresh) {
+                        r.request_focus();
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        did = Did::Yes;
+                    }
+                    let as_is = crate::git::branch_name(text);
+                    if branch && !as_is.is_empty() && as_is != text.trim() {
+                        ui.weak(format!("{}: {as_is}", t("Получится", "It'll be")));
+                    }
+                    (String::new(), if branch { t("Создать и перейти", "Create and switch") } else { t("Отправить", "Push") }, None)
                 }
             };
             if !text.is_empty() {
@@ -1515,6 +1616,13 @@ impl App {
                 self.dirs.clear();
             }
             (Ask::Name { at, folder, rename, text, .. }, _) => self.name_it(at, folder, rename, text.trim()),
+            (Ask::Discard(f), _) => self.git_do(git_ui::Do::Discard(f), ctx),
+            (Ask::Branch { from, text, .. }, _) => self.git_do(git_ui::Do::Branch(text, from), ctx),
+            (Ask::Remote { url, .. }, _) => {
+                if !url.trim().is_empty() {
+                    self.git_do(git_ui::Do::Remote(url.trim().into()), ctx);
+                }
+            }
         }
     }
 
@@ -1606,6 +1714,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.ide = ide::Ide::default();
         self.assist = assist::Assist::default();
+        self.git = git_ui::Git::default();
         self.docs.clear();
         self.active = tabs::NONE;
     }

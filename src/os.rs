@@ -50,6 +50,7 @@ fn more() -> Vec<PathBuf> {
     }
     if cfg!(windows) {
         v.extend(["ProgramFiles", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(|d| PathBuf::from(d).join("nodejs")));
+        v.extend(std::env::var_os("ProgramFiles").map(|d| PathBuf::from(d).join("Git/cmd")));
         // (winget and scoop. One started before an installation has the old PATH.)
         v.extend(std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft/WinGet/Links")));
         v.push(home.join("scoop/shims"));

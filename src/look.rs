@@ -318,6 +318,24 @@ pub fn buttons(ui: &mut Ui, all: &[(Ic, &'static str, Color32, &str, bool)], nar
     hit
 }
 
+/// A square to tick in the middle of `rect`; None: partly.
+pub fn tick(ui: &mut Ui, rect: Rect, id: egui::Id, on: Option<bool>, name: &str) -> Response {
+    let r = ui.interact(rect, id, Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on == Some(true), name));
+    let v = ui.visuals();
+    let sq = Rect::from_center_size(rect.center().round(), Vec2::splat(14.0));
+    let hot = r.hovered() || r.has_focus();
+    if on == Some(false) {
+        ui.painter().rect(sq, 3.0, v.extreme_bg_color, Stroke::new(1.0, if hot { v.strong_text_color() } else { v.weak_text_color().gamma_multiply(0.8) }), egui::StrokeKind::Inside);
+    } else {
+        ui.painter().rect_filled(sq, 3.0, if hot { GREEN } else { GREEN.gamma_multiply(0.85) });
+        let c = sq.center();
+        let line = if on.is_none() { vec![c + vec2(-3.5, 0.0), c + vec2(3.5, 0.0)] } else { vec![c + vec2(-3.6, 0.2), c + vec2(-1.0, 2.9), c + vec2(3.8, -2.8)] };
+        ui.painter().add(egui::Shape::line(line, Stroke::new(1.8, Color32::WHITE)));
+    }
+    r
+}
+
 /// A tab's ✕ on a round ground under the pointer; a dot for `changed`.
 pub fn cross(ui: &mut Ui, changed: Option<Color32>) -> Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());

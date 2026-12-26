@@ -1325,3 +1325,291 @@ fn cells_menu_and_wheel() {
     t.shot("cell-menu");
     t.h.get_by_label_contains(crate::t("Вырезать", "Cut"));
 }
+
+/// Waits until git has been asked and has answered.
+fn git_rest(t: &mut T) {
+    t.h.state_mut().git.soon();
+    t.wait_long(|h| h.state().git.settled());
+    t.h.step();
+}
+
+fn git_files(t: &T) -> Vec<String> {
+    t.h.state().git.repo().map(|s| s.files.iter().map(|f| f.path.clone()).collect()).unwrap_or_default()
+}
+
+fn git_message(t: &mut T, m: &str) {
+    t.h.state_mut().git.message = m.into();
+    t.h.step();
+}
+
+#[test]
+fn git_from_nothing_to_history() {
+    crate::git::for_tests();
+    let mut t = start("git1", "index.html");
+    t.key(C | Modifiers::SHIFT, Key::G);
+    git_rest(&mut t);
+    t.shot("git-none");
+    t.h.get_by_label(crate::t("Создать репозиторий", "Create a repository")).click();
+    t.h.step();
+    git_rest(&mut t);
+    assert_eq!(git_files(&t).len(), 5, "{:?}", git_files(&t));
+    // Everything, with Ctrl+Enter from the message's field.
+    git_message(&mut t, "Начало");
+    t.h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("commit message")));
+    t.h.step();
+    t.key(C, Key::Enter);
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.log.len() == 1));
+    git_rest(&mut t);
+    assert_eq!((git_files(&t), t.h.state().git.message.as_str()), (vec![], ""));
+
+    // Typed, not saved: signs by the text; the tree and the list after saving.
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.text("<!-- верх -->");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| !h.state().docs[0].since.hunks.is_empty());
+    let text = t.body().replace("<h1>Привет</h1>", "<h1>Здравствуйте</h1>").replace("  <title>Верстак</title>\n", "");
+    std::fs::write(t.dir.join("site/index.html"), &text).unwrap();
+    std::fs::write(t.dir.join("site/.env"), "SECRET=1").unwrap();
+    std::fs::write(t.dir.join("site/новый.py"), "x = 1\n").unwrap();
+    std::fs::remove_file(t.dir.join("site/package.json")).unwrap();
+    while t.h.state().docs[0].dirty() {
+        t.key(C, Key::Z);
+    }
+    t.h.state_mut().check_disk();
+    git_rest(&mut t);
+    t.wait_long(|h| h.state().docs[0].since.hunks.len() == 3);
+    assert_eq!(git_files(&t), ["index.html", "package.json", "новый.py"], "(.env is left out by the made .gitignore)");
+    t.shot("git-changes");
+
+    // Only what's ticked goes in.
+    t.h.get_by_label(&format!("{}: index.html", crate::t("В коммит", "To the commit"))).click();
+    t.h.step();
+    git_rest(&mut t);
+    git_message(&mut t, "Приветствие\n\nи верх");
+    t.h.get_by_label(&format!("{} (1)", crate::t("Закоммитить", "Commit"))).click();
+    t.h.step();
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.log.len() == 2));
+    git_rest(&mut t);
+    assert_eq!(git_files(&t), ["package.json", "новый.py"]);
+    t.wait_long(|h| h.state().docs[0].since.hunks.is_empty());
+
+    // The history: a commit's files, one of them compared.
+    t.h.get_by_label("Приветствие").click();
+    t.h.step();
+    // (Not the tab's name, nor the status line's.)
+    let row = |h: &Harness<'static, App>| h.query_all_by_label("index.html").map(|n| n.rect().center()).find(|c| c.x < 250.0 && c.y < 700.0);
+    t.wait_long(|h| row(h).is_some());
+    let at = row(&t.h).unwrap();
+    t.h.hover_at(at);
+    t.h.drag_at(at);
+    t.h.step();
+    t.h.drop_at(at);
+    t.h.step();
+    t.wait_long(|h| h.state().docs.iter().any(|d| d.cmp.as_ref().is_some_and(|c| c.ready())));
+    for _ in 0..3 {
+        t.h.step();
+    }
+    let a = t.h.state().active;
+    let [old, new] = t.h.state().docs[a].cmp.as_ref().unwrap().sides();
+    assert!(old.contains("Привет</h1>") && new.contains("Здравствуйте") && new.starts_with("<!-- верх"));
+    t.shot("git-compare");
+    // It's no text: keys do nothing to it, and it's closed without a question.
+    t.key(C, Key::S);
+    t.key(C, Key::F);
+    assert!(!t.h.state().find.open);
+    t.key(C, Key::W);
+    assert_eq!(t.h.state().docs.len(), 1);
+
+    // The last one taken back, its message with it.
+    t.h.state_mut().git_do_for_test("undo");
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.log.len() == 1));
+    git_rest(&mut t);
+    assert_eq!(t.h.state().git.message, "Приветствие\n\nи верх");
+    assert!(git_files(&t).contains(&"index.html".to_string()));
+
+    // A file as it was: asked first.
+    t.h.get_by_label("package.json").hover();
+    t.h.step();
+    t.h.step();
+    t.h.get_by_label(&format!("{}: package.json", crate::t("Вернуть как было", "Restore"))).click();
+    t.h.step();
+    t.h.step();
+    t.h.get_by_label(crate::t("Вернуть", "Restore")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| !s.files.iter().any(|f| f.path == "package.json")));
+    assert!(t.dir.join("site/package.json").exists());
+}
+
+#[test]
+fn git_change_is_peeked_and_undone() {
+    crate::git::for_tests();
+    let mut t = start("git2", "index.html");
+    let site = t.dir.join("site");
+    for a in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+        crate::git::run(&site, a).unwrap();
+    }
+    git_rest(&mut t);
+    t.text("<!-- 1 -->");
+    t.wait_long(|h| h.state().docs[0].since.hunks.first().is_some_and(|h| h.old.len() == 1));
+    t.key(NO, Key::Home);
+    // Its sign is by the text's left edge.
+    let r = t.h.state().docs[0].view.caret_at.unwrap();
+    let at = egui::pos2(r.left() - 3.0, r.center().y);
+    t.h.hover_at(at);
+    t.h.step();
+    t.h.drag_at(at);
+    t.h.step();
+    t.h.drop_at(at);
+    t.h.step();
+    t.h.step();
+    t.shot("git-peek");
+    assert!(t.h.state().docs[0].b.caret().empty(), "the line isn't picked");
+    t.h.get_by_label(crate::t("Вернуть как было", "Restore")).click();
+    t.h.step();
+    t.h.step();
+    assert_eq!(t.body(), PAGE);
+    t.key(C, Key::Z);
+    assert_ne!(t.body(), PAGE);
+    // To the change from below.
+    t.key(C, Key::End);
+    t.key(Modifiers::ALT, Key::F5);
+    let b = &t.h.state().docs[0].b;
+    assert_eq!(b.line_of(b.caret().head), 0);
+}
+
+#[test]
+fn git_branches_conflicts_and_the_server() {
+    crate::git::for_tests();
+    let mut t = start("git3", "style.css");
+    let (site, far) = (t.dir.join("site"), t.dir.join("far.git"));
+    let git = |a: &[&str]| crate::git::run(&site, a).unwrap();
+    crate::git::run(&t.dir, &["init", "-q", "--bare", "-b", "main", "far.git"]).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    t.key(C | Modifiers::SHIFT, Key::G);
+    git_rest(&mut t);
+    // A branch, by its menu's first item.
+    t.h.state_mut().git_do_for_test("branch");
+    t.h.step();
+    t.h.step();
+    t.text("синий фон");
+    t.shot("git-branch");
+    t.h.get_by_label(crate::t("Создать и перейти", "Create and switch")).click();
+    t.h.step();
+    git_rest(&mut t);
+    assert_eq!(t.h.state().git.repo().unwrap().branch.as_deref(), Some("синий-фон"));
+    // The same line changed on both; what isn't saved is saved with the commit.
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(C, Key::A);
+    t.text("body { color: blue }");
+    git_message(&mut t, "blue");
+    t.h.state_mut().git_do_for_test("commit");
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.log.len() == 2));
+    t.h.state_mut().git_do_for_test("switch main");
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.branch.as_deref() == Some("main")));
+    t.wait_long(|h| h.state().docs[0].b.rope.to_string().contains("#fff"));
+    std::fs::write(site.join("style.css"), "body { color: red }\n").unwrap();
+    git(&["commit", "-qam", "red"]);
+    git_rest(&mut t);
+    t.h.state_mut().git_do_for_test("merge синий-фон");
+    t.wait_long(|h| h.state().git.failed().is_some());
+    git_rest(&mut t);
+    t.wait_long(|h| h.state().docs[0].since.conflicts.len() == 1);
+    t.h.step();
+    t.shot("git-conflict");
+    t.h.get_by_label_contains(crate::t("Нижнее", "The lower")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().docs[0].since.conflicts.is_empty());
+    assert_eq!(t.body().trim(), "body { color: blue }");
+    t.h.step();
+    t.h.get_by_label(crate::t("Отметить решённым", "Mark as settled")).click();
+    t.h.step();
+    git_rest(&mut t);
+    assert!(t.h.state().git.message.contains("Merge branch"), "{}", t.h.state().git.message);
+    t.h.state_mut().git_do_for_test("commit");
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.doing.is_none() && s.log.len() == 4));
+    git_rest(&mut t);
+    // To the server, which isn't known yet.
+    t.h.state_mut().git_do_for_test("push");
+    t.h.step();
+    t.h.step();
+    t.text(far.to_str().unwrap());
+    t.h.get_by_label(crate::t("Отправить", "Push")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.upstream.is_some()));
+    git_rest(&mut t);
+    assert_eq!(t.h.state().git.failed(), None);
+    assert!(t.h.state().git.repo().unwrap().log.iter().all(|c| !c.ours));
+    // Another's commit comes from there.
+    let other = t.dir.join("other");
+    crate::git::run(&t.dir, &["clone", "-q", far.to_str().unwrap(), other.to_str().unwrap()]).unwrap();
+    std::fs::write(other.join("style.css"), "body { color: green }\n").unwrap();
+    crate::git::run(&other, &["commit", "-qam", "green"]).unwrap();
+    crate::git::run(&other, &["push", "-q"]).unwrap();
+    t.h.state_mut().git_do_for_test("fetch");
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.behind == 1));
+    t.shot("git-behind");
+    // The branches from the status line, in a light look; a message ready.
+    t.h.state_mut().settings.scheme = "github-light".into();
+    let ctx = t.h.ctx.clone();
+    t.h.state_mut().look_for_test(&ctx);
+    std::fs::write(site.join("a.txt"), "x").unwrap();
+    git_rest(&mut t);
+    git_message(&mut t, "готово");
+    t.h.get_by_label(&format!("{}: a.txt", crate::t("В коммит", "To the commit"))).click();
+    t.h.step();
+    git_rest(&mut t);
+    let at = t.h.query_all_by_label_contains("main").map(|n| n.rect().center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    for down in [true, false] {
+        t.h.hover_at(at);
+        t.h.step();
+        if down { t.h.drag_at(at) } else { t.h.drop_at(at) }
+        t.h.step();
+    }
+    t.h.step();
+    t.shot("git-menu");
+    t.h.get_by_label("синий-фон ⏵");
+    t.key(NO, Key::Escape);
+    git(&["reset", "-q"]);
+    std::fs::remove_file(site.join("a.txt")).unwrap();
+    git_rest(&mut t);
+    t.h.state_mut().git_do_for_test("pull");
+    t.wait_long(|h| h.state().docs[0].b.rope.to_string().contains("green"));
+    git_rest(&mut t);
+    assert_eq!((t.h.state().git.failed(), t.h.state().git.repo().unwrap().behind), (None, 0));
+}
+
+#[test]
+fn git_asks_whose_commits() {
+    crate::git::for_tests();
+    let mut t = start("git4", "index.html");
+    let empty = t.dir.join("no-names");
+    std::fs::write(&empty, "").unwrap();
+    unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &empty) };
+    let site = t.dir.join("site");
+    crate::git::run(&site, &["init", "-q"]).unwrap();
+    t.key(C | Modifiers::SHIFT, Key::G);
+    git_rest(&mut t);
+    t.shot("git-who");
+    for (n, (hint, s)) in [("Имя", "Мария"), ("Почта", "m@example.com")].into_iter().enumerate() {
+        let _ = hint;
+        let r = t.h.query_all_by_role(egui::accesskit::Role::TextInput).nth(n).unwrap().rect().center();
+        t.h.hover_at(r);
+        t.h.drag_at(r);
+        t.h.step();
+        t.h.drop_at(r);
+        t.h.step();
+        t.text(s);
+    }
+    t.h.get_by_label(crate::t("Только для этого проекта", "For this project only")).click();
+    t.h.step();
+    t.h.get_by_label(crate::t("Запомнить", "Keep")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().git.repo().is_some_and(|s| s.named));
+    assert_eq!(crate::git::run(&site, &["config", "user.name"]).unwrap().trim(), "Мария");
+    assert_eq!(std::fs::read_to_string(&empty).unwrap(), "");
+    unsafe { std::env::remove_var("GIT_CONFIG_GLOBAL") };
+}

@@ -35,6 +35,17 @@ From the source:
 cargo run --release -- path/to/project
 ```
 
+## Git
+
+Ctrl+Shift+G, through the system's own `git`:
+
+- what's changed, with ticks for what goes into the commit (with none: everything); Ctrl+Enter commits, open files are saved first; amend, undo the last commit, put changes aside (stash)
+- a file next to the last commit's, side by side; the same for any commit of the history
+- strips by the line numbers for what's changed (Alt+F5: the next one); a click shows what was there and brings it back
+- branches (also from the status line): new, switch, merge, delete; a merge's conflicts settled over the text by a button
+- fetch, pull, push. Passwords aren't asked for or kept here: that's for git's own helpers, an SSH agent, or the terminal
+- a file restored goes to the system's trash as it was; nothing is ever pushed by force
+
 ## Django
 
 - new project (Ctrl+Shift+N): Python of a chosen version, .venv, Django, extras, SQLite / PostgreSQL / MySQL, an administrator, a ready site or an empty project
@@ -59,5 +70,5 @@ cargo run --release -- path/to/project
 
 ## Plans
 
-1. Git: changes, commits, branches; a debugger; Django's tests from the editor
+1. A debugger; Django's tests from the editor
 2. Settings in a window (now `~/.config/verstak/settings.json`)
