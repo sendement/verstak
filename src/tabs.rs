@@ -485,6 +485,9 @@ impl App {
         let mut all: Vec<(Cmd, (Ic, &'static str, Color32, &str, bool))> = Vec::new();
         if django {
             all.push(if on { (Cmd::Stop, (Ic::Stop, t("Стоп", "Stop"), look::RED, t("Остановить сайт   Shift+F5", "Stop the site   Shift+F5"), true)) } else { (Cmd::Run, (Ic::Run, t("Запустить", "Start"), look::GREEN, t("Запустить сайт на этом компьютере   F5", "Run the site on this computer   F5"), true)) });
+            if !on {
+                all.push((Cmd::Debug, (Ic::Bug, t("Отладить", "Debug"), look::GREEN, t("Запустить сайт под отладчиком: он остановится у красных точек слева от номеров строк   F7", "Run the site with the debugger: it'll stop at the red dots to the left of the line numbers   F7"), true)));
+            }
             if on {
                 all.push((Cmd::Site, (Ic::Site, t("Сайт", "The site"), look::BLUE, t("Открыть окно сайта   F6", "Open the site's window   F6"), self.ide.url.is_some())));
             }

@@ -5,6 +5,7 @@ mod actions;
 mod app;
 mod buffer;
 mod compare;
+mod dap;
 mod django;
 mod emmet;
 mod files;

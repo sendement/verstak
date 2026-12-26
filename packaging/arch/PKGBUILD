@@ -1,6 +1,6 @@
 # Maintainer: Sendem <18467008+sendement@users.noreply.github.com>
 pkgname=verstak
-pkgver=0.1.3
+pkgver=0.1.4
 pkgrel=1
 pkgdesc="IDE for web development with Django"
 arch=('x86_64')

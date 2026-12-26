@@ -13,6 +13,7 @@ use crate::actions::{Act, Ed, Find};
 use crate::buffer::{Buffer, Caret};
 use crate::django::testing::St;
 use crate::git::Hunk;
+use crate::t;
 use crate::syntax::{Lang, Tok};
 use crate::themes::{Scheme, c, mix};
 
@@ -57,10 +58,16 @@ pub struct View {
     pub change: Option<(usize, Pos2)>,
     /// A test's sign clicked: its line.
     pub sign: Option<usize>,
+    /// Where places to stop at are, clicked: the line, and with which button.
+    pub dot: Option<(usize, bool, Pos2)>,
     /// Scrolled by the line numbers' side, next frame.
     push: f32,
     #[cfg(test)]
     left: f32,
+    #[cfg(test)]
+    dots_x: f32,
+    #[cfg(test)]
+    rows_y: (f32, f32),
     /// Done to the text in the next frame, whoever has the focus (from a menu).
     pub todo: Vec<Event>,
     /// Colours by line, for one state of the text.
@@ -93,8 +100,57 @@ pub struct Cx<'a> {
     /// Tests by the line numbers; None: it's no file of tests.
     pub signs: Option<&'a [Sign]>,
     /// Said after a line's end.
-    pub notes: &'a [(usize, String)],
+    pub notes: &'a [Note],
+    /// Places to stop at; None: there can't be any.
+    pub dots: Option<&'a [Dot]>,
+    /// The line where it has stopped; false: only called from there.
+    pub now: Option<(usize, bool)>,
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub line: usize,
+    pub text: String,
+    /// An error; else values.
+    pub bad: bool,
+}
+
+/// A place to stop at, by its line's number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dot {
+    pub line: usize,
+    pub on: bool,
+    /// Code was found there.
+    pub sure: bool,
+    /// It has a condition.
+    pub cond: bool,
+    /// It says something instead of stopping.
+    pub says: bool,
+    pub tip: String,
+}
+
+impl Dot {
+    pub fn paint(&self, p: &egui::Painter, at: Pos2, r: f32) {
+        let red = crate::look::RED;
+        let fill = if self.on && self.sure { red } else { Color32::TRANSPARENT };
+        let edge = Stroke::new(1.4, if self.on { red } else { red.gamma_multiply(0.6) });
+        if self.says {
+            let k = r * 1.15;
+            p.add(egui::Shape::convex_polygon(vec![at - vec2(0.0, k), at + vec2(k, 0.0), at + vec2(0.0, k), at - vec2(k, 0.0)], fill, edge));
+        } else {
+            p.circle(at, r, fill, edge);
+        }
+        if self.cond {
+            let col = if fill == red { Color32::WHITE } else { red };
+            for y in [-0.28, 0.28] {
+                p.hline(at.x - r * 0.5..=at.x + r * 0.5, at.y + y * r, Stroke::new(1.3, col));
+            }
+        }
+    }
+}
+
+/// Where it has stopped.
+pub const AMBER: Color32 = Color32::from_rgb(240, 180, 60);
 
 /// A test's (or a class's) line, to be run by a click.
 #[derive(Clone, Debug, PartialEq)]
@@ -258,7 +314,8 @@ impl View {
         let font = FontId::monospace(cx.font);
         let (cw, row) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * 1.3).round()));
         let digits = ed.b.lines().to_string().len().max(3);
-        let gutter = cw * (digits as f32 + 2.5) + if cx.signs.is_some() { row } else { 0.0 };
+        let signs = if cx.signs.is_some() { row } else { 0.0 };
+        let gutter = cw * (digits as f32 + 2.5) + signs + if cx.dots.is_some() { row * 0.8 } else { 0.0 };
         let mut whole = ui.available_rect_before_wrap();
         if cx.fit {
             // (Room below for the horizontal bar.)
@@ -269,6 +326,7 @@ impl View {
         #[cfg(test)]
         {
             self.left = whole.left();
+            self.rows_y = (whole.top(), row);
         }
         ui.painter().rect_filled(whole, 6.0, c(cx.scheme.field));
 
@@ -348,6 +406,10 @@ impl View {
                     self.sign = Some(k.line);
                 }
             }
+        }
+        if let Some(dots) = cx.dots {
+            let at = Rect::from_min_size(whole.min + vec2(signs, 0.0), vec2(row * 0.8 + 4.0, whole.height()));
+            self.stops(ui, id, cx, dots, at, whole, row, lines);
         }
         if !cx.changes.is_empty() {
             // (Over the numbers' own place, by the text.)
@@ -522,10 +584,15 @@ impl View {
             picks.push(egui::Shape::mesh(crate::look::rounded_rows(&rows, (cx.font * 0.32).clamp(2.0, 6.0), c(s.select))));
         }
         let same = mix(field, c(s.text), if s.dark { 0.17 } else { 0.13 });
-        for (l, text) in cx.notes.iter().filter(|n| (first..last).contains(&n.0)) {
+        for Note { line: l, text, bad } in cx.notes.iter().filter(|n| (first..last).contains(&n.line)) {
             let line = &lines[l - first];
             let x = rect.left() + line.x(b.line_end(*l) - line.start, cw) + cw * 3.0;
             let y = rect.top() + *l as f32 * row;
+            if !bad {
+                let g = p.layout_no_wrap(text.chars().take(240).collect(), FontId::new(font.size * 0.9, font.family.clone()), mix(field, c(s.weak), 0.85));
+                p.galley(pos2(x, y + (row - g.size().y) / 2.0), g, c(s.weak));
+                continue;
+            }
             let red = crate::look::RED;
             let g = p.layout_no_wrap(text.chars().take(200).collect(), FontId::new(font.size * 0.93, font.family.clone()), if s.dark { mix(red, Color32::WHITE, 0.3) } else { red });
             let r = Rect::from_min_size(pos2(x, y + 1.0), vec2(g.size().x + cw * 1.6, row - 2.0));
@@ -539,10 +606,13 @@ impl View {
             let len = end - start;
             self.width = self.width.max(if line.long { len as f32 * cw } else { line.galley.size().x } + cw * 6.0);
             let band = |a: f32, z: f32| Rect::from_min_max(pos2(rect.left() + a, y), pos2(rect.left() + z, y + row));
+            if let Some((_, top)) = cx.now.filter(|n| n.0 == l) {
+                back.push(egui::Shape::rect_filled(Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + row)), 0.0, if top { AMBER.gamma_multiply(0.20) } else { crate::look::GREEN.gamma_multiply(0.13) }));
+            }
             for (_, col) in cx.tints.iter().filter(|x| x.0.contains(&l)) {
                 back.push(egui::Shape::rect_filled(Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + row)), 0.0, *col));
             }
-            if l == main_line && focused && main.empty() && !cx.tints.iter().any(|x| x.0.contains(&l)) {
+            if l == main_line && focused && main.empty() && cx.now.is_none_or(|n| n.0 != l) && !cx.tints.iter().any(|x| x.0.contains(&l)) {
                 back.push(egui::Shape::rect_filled(Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + row)), 0.0, mix(field, c(s.text), 0.045)));
             }
             // Indentation's thin lines (an empty line has the last one's).
@@ -673,6 +743,53 @@ impl View {
                 p.rect_filled(Rect::from_min_max(pos2(rect.right() - 4.0, at(h.new.start) + 1.0), pos2(rect.right() - 4.0 + wide, at(h.new.end) - 1.0)), 1.0, col);
             }
         }
+    }
+
+    /// The strip of places to stop at: a click puts one or takes it away.
+    #[allow(clippy::too_many_arguments)]
+    fn stops(&mut self, ui: &Ui, id: Id, cx: &Cx, dots: &[Dot], at: Rect, whole: Rect, row: f32, lines: usize) {
+        #[cfg(test)]
+        {
+            self.dots_x = at.center().x;
+        }
+        let r = ui.interact(at, id.with("stops"), Sense::click());
+        // (Not over the lines kept on top.)
+        let top = self.stuck.last().map_or(whole.top(), |x| x.1.bottom());
+        let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(whole.left(), top), whole.max).intersect(ui.clip_rect()));
+        let y = |l: usize| whole.top() + (l as f32 + 0.5) * row - self.scroll.y;
+        let x = at.left() + row * 0.4 + 3.0;
+        let size = row * 0.27;
+        let line = ui.input(|i| i.pointer.interact_pos()).filter(|q| at.contains(*q) && q.y > top).map(|q| ((q.y - whole.top() + self.scroll.y) / row) as usize).filter(|l| *l < lines);
+        let over = line.filter(|_| r.hovered());
+        for d in dots {
+            d.paint(&p, pos2(x, y(d.line)), size);
+        }
+        if let Some(l) = over
+            && !dots.iter().any(|d| d.line == l)
+        {
+            p.circle_filled(pos2(x, y(l)), size, crate::look::RED.gamma_multiply(0.35));
+        }
+        if let Some((l, first)) = cx.now {
+            let (k, a) = (row * 0.36, pos2(x, y(l)));
+            let col = if first { AMBER } else { crate::look::GREEN };
+            let v = [(-1.0, -0.62), (0.15, -0.62), (1.0, 0.0), (0.15, 0.62), (-1.0, 0.62)].map(|(x, y)| a + vec2(x * k, y * k)).to_vec();
+            let hit = dots.iter().any(|d| d.line == l && d.on);
+            p.add(egui::Shape::convex_polygon(v, if hit { Color32::TRANSPARENT } else { col.gamma_multiply(0.9) }, Stroke::new(1.6, col)));
+        }
+        if let Some(l) = line
+            && (r.clicked() || r.secondary_clicked())
+        {
+            self.dot = Some((l, r.secondary_clicked(), pos2(at.right(), y(l) + row * 0.6)));
+        }
+        if let Some(l) = over {
+            let tip = dots.iter().find(|d| d.line == l).map_or(t("Остановиться на этой строке (правая кнопка — с условием)", "Stop at this line (right button: with a condition)"), |d| &d.tip);
+            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dot_at(&self, line: usize) -> Pos2 {
+        pos2(self.dots_x, self.rows_y.0 + (line as f32 + 0.5) * self.rows_y.1 - self.scroll.y)
     }
 
     /// Which change's sign is there.

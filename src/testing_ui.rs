@@ -75,6 +75,12 @@ impl Tests {
         }
         (Some(a), v)
     }
+    pub fn halt(&mut self) {
+        if let Some(j) = &self.run {
+            self.stopped = true;
+            j.stop();
+        }
+    }
     pub fn show_all(&mut self) {
         self.shown = None;
     }
@@ -229,6 +235,10 @@ impl App {
 
     /// Runs what's in the scope; everything when it's empty.
     pub(super) fn test_run(&mut self, scope: Vec<At>, ctx: &egui::Context) {
+        self.test_run_as(scope, false, ctx);
+    }
+
+    pub(super) fn test_run_as(&mut self, scope: Vec<At>, debug: bool, ctx: &egui::Context) {
         let (Some(py), Some(dir)) = (self.ide.project.python.clone(), self.ide.project.manage.clone()) else {
             self.say(t("В папке нет manage.py или окружения .venv", "The folder has no manage.py or no .venv"));
             return;
@@ -254,10 +264,20 @@ impl App {
             args.push(if kind == Kind::Pytest { "--reuse-db" } else { "--keepdb" }.into());
         }
         args.extend(g.suite.labels(kind, &scope));
-        steps.push(testing::step(kind, false, &dir, &py, &args));
+        if debug {
+            args = testing::one_by_one(args);
+        }
+        let run = testing::step(kind, false, &dir, &py, &args);
+        steps.extend(if debug { self.debugged_step(run, &py, crate::dap::Run::Tests, ctx) } else { vec![run] });
+        if debug {
+            self.ide.tab = Some(ide::Tab::Debug);
+        }
+        let g = &mut self.tests;
         g.suite.begin(scope.clone());
         g.suite.log.push(format!("$ {}", testing::by_hand(kind, &args)));
-        (g.last, g.run, g.stopped, g.from) = (Some(scope), Some(Job::start("tests", steps, ctx)), false, Some(Instant::now()));
+        let mut job = Job::start("tests", steps, ctx);
+        job.hard = debug;
+        (g.last, g.run, g.stopped, g.from) = (Some(scope), Some(job), false, Some(Instant::now()));
         (g.wrong, g.rows, g.again, g.list) = (None, None, false, None);
     }
 
@@ -370,15 +390,12 @@ impl App {
         };
         let (ok, skip, bad, left) = self.tests.suite.count();
         let run = self.tests.running();
-        let mut go: Option<Vec<At>> = None;
+        let (mut go, mut debug): (Option<Vec<At>>, Option<Vec<At>>) = (None, None);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if run {
-                if ui.add(look::tinted(Ic::Stop, Some(t("Остановить", "Stop")), look::RED)).clicked()
-                    && let Some(j) = &self.tests.run
-                {
-                    self.tests.stopped = true;
-                    j.stop();
+                if ui.add(look::tinted(Ic::Stop, Some(t("Остановить", "Stop")), look::RED)).clicked() {
+                    self.tests.halt();
                 }
             } else {
                 if ui.add(look::tinted(Ic::RunAll, Some(t("Все тесты", "All tests")), look::GREEN)).clicked() {
@@ -465,6 +482,7 @@ impl App {
                 let bad = self.tests.suite.results.get(&at).is_some_and(|o| o.st.bad());
                 match h {
                     Hit::Run => go = Some(vec![at]),
+                    Hit::Debug => debug = Some(vec![at]),
                     Hit::Open => self.test_open(&at),
                     Hit::Row => {
                         if !test {
@@ -485,6 +503,9 @@ impl App {
         }
         if let Some(s) = go {
             self.test_run(s, &ctx);
+        }
+        if let Some(s) = debug {
+            self.test_run_as(s, true, &ctx);
         }
     }
 
@@ -603,6 +624,9 @@ impl App {
             if ui.add_enabled(idle, egui::Button::new(t("Запустить", "Run"))).clicked() {
                 out = Some(Hit::Run);
             }
+            if ui.add_enabled(idle, egui::Button::new(t("Отладить", "Debug"))).clicked() {
+                out = Some(Hit::Debug);
+            }
             if ui.button(t("Открыть в редакторе", "Open in the editor")).clicked() {
                 out = Some(Hit::Open);
             }
@@ -651,6 +675,7 @@ impl App {
 enum Hit {
     Row,
     Run,
+    Debug,
     Open,
 }
 

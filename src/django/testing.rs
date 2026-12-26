@@ -360,6 +360,20 @@ pub fn step(kind: Kind, list: bool, dir: &Path, python: &Path, args: &[String]) 
     Step::run("tests", dir, PathBuf::from(python), &a)
 }
 
+/// For the debugger: not in several processes at once.
+pub fn one_by_one(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut v = args.into_iter().peekable();
+    while let Some(a) = v.next() {
+        if a == "--parallel" || a == "-n" || a == "--numprocesses" {
+            v.next_if(|x| x == "auto" || x == "logical" || x.parse::<usize>().is_ok());
+        } else if !["--parallel=", "--numprocesses=", "-n="].iter().any(|p| a.starts_with(p)) && !a.strip_prefix("-n").is_some_and(|n| n == "auto" || n.parse::<usize>().is_ok()) {
+            out.push(a);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +387,12 @@ mod tests {
     fn found(kind: Kind) -> Vec<(String, usize, usize, bool)> {
         let s = crate::syntax::Syntax::new(crate::syntax::Lang::Python, &ropey::Rope::from_str(TEXT));
         find(TEXT, s.root().unwrap(), kind).into_iter().map(|f| (f.at.join(" "), f.lines.start + 1, f.lines.end, f.sure)).collect()
+    }
+
+    #[test]
+    fn debugged_one_by_one() {
+        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(one_by_one(v("--parallel 4 --tag x -nauto -n 2 --parallel a.B -x")), v("--tag x a.B -x"));
     }
 
     #[test]

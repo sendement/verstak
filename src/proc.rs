@@ -61,6 +61,9 @@ pub struct Job {
     stop: Arc<AtomicBool>,
     /// What ends it instead of a signal: containers don't go with `compose`.
     pub end: Option<Step>,
+    /// Ended at once and whole: stopped by the debugger, a program can't
+    /// answer when it's asked to end.
+    pub hard: bool,
 }
 
 const KEEP: usize = 20_000;
@@ -174,10 +177,11 @@ fn run(s: &Step, tx: &Sender<Msg>, pid: &AtomicU32, stop: &AtomicBool, ctx: &egu
     };
     let out = [read(Box::new(child.stdout.take().unwrap())), read(Box::new(child.stderr.take().unwrap()))];
     let ok = child.wait().is_ok_and(|s| s.success());
-    pid.store(0, Ordering::SeqCst);
+    // (Those it has started may still be there, in the same group.)
     for t in out {
         let _ = t.join();
     }
+    pid.store(0, Ordering::SeqCst);
     ok
 }
 
@@ -189,7 +193,7 @@ impl Job {
     fn from(title: String, steps: Vec<Step>, first: usize, lines: Vec<String>, ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
         let (pid, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
-        let job = Job { title, steps: steps.clone(), lines, at: first, done: None, rx, pid: pid.clone(), stop: stop.clone(), end: None };
+        let job = Job { title, steps: steps.clone(), lines, at: first, done: None, rx, pid: pid.clone(), stop: stop.clone(), end: None, hard: false };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let mut ok = true;
@@ -241,7 +245,7 @@ impl Job {
         let was = pid.load(Ordering::SeqCst);
         let wait = if self.ended_by_step() { 30 } else { 3 };
         if wait == 3 {
-            kill(was, false);
+            kill(was, self.hard);
         }
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(wait));
@@ -268,7 +272,7 @@ impl Drop for Job {
     fn drop(&mut self) {
         let pid = self.pid.load(Ordering::SeqCst);
         if pid == 0 || !self.ended_by_step() {
-            kill(pid, false);
+            kill(pid, self.hard);
         }
     }
 }

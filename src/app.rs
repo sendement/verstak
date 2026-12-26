@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 pub mod assist;
 #[path = "clone_ui.rs"]
 pub mod clone_ui;
+#[path = "debug_ui.rs"]
+pub mod debug_ui;
 #[path = "git_ui.rs"]
 pub mod git_ui;
 #[path = "ide.rs"]
@@ -79,6 +81,7 @@ struct Session {
     expanded: Vec<PathBuf>,
     side_hidden: bool,
     test_args: String,
+    watch: Vec<String>,
 }
 
 fn config_dir() -> PathBuf {
@@ -252,6 +255,8 @@ pub struct App {
     pub assist: assist::Assist,
     pub git: git_ui::Git,
     pub tests: testing_ui::Tests,
+    pub debug: crate::dap::Debug,
+    pub debugged: debug_ui::Shown,
     pub clone: Option<clone_ui::Cloning>,
 }
 
@@ -295,8 +300,11 @@ impl App {
             assist: assist::Assist::default(),
             git: git_ui::Git::default(),
             tests: testing_ui::Tests::default(),
+            debug: Default::default(),
+            debugged: Default::default(),
             clone: None,
         };
+        a.load_breaks();
         a.look(ctx);
         a.new_space(String::new(), None);
         let folder = args.iter().find(|p| p.is_dir()).cloned();
@@ -305,6 +313,7 @@ impl App {
                 a.open_folder(f, ctx);
                 a.side = a.side.filter(|_| !session.side_hidden);
                 a.tests.args = session.test_args;
+                a.debug.watch = session.watch;
             }
             a.expanded.extend(session.expanded);
             let mut saved = session.spaces;
@@ -378,8 +387,9 @@ impl App {
                 open: docs.iter().filter_map(|d| Some((d.path.clone()?, d.b.caret().head))).collect(),
             }
         });
-        let s = Session { folder: self.folder.clone(), spaces: spaces.collect(), space: self.space, expanded: self.expanded.iter().cloned().collect(), side_hidden: self.side.is_none(), test_args: self.tests.args.clone(), ..Default::default() };
+        let s = Session { folder: self.folder.clone(), spaces: spaces.collect(), space: self.space, expanded: self.expanded.iter().cloned().collect(), side_hidden: self.side.is_none(), test_args: self.tests.args.clone(), watch: self.debug.watch.clone(), ..Default::default() };
         save("session.json", &s);
+        self.save_breaks();
     }
 
     fn open_folder(&mut self, f: PathBuf, ctx: &egui::Context) {
@@ -393,6 +403,8 @@ impl App {
         self.ide.moved(&f);
         self.assist.moved();
         self.tests = testing_ui::Tests::default();
+        self.stop_debugging();
+        self.debug.watch.clear();
         self.git = git_ui::Git::default();
         self.folder = Some(f);
         self.treed = None;
@@ -764,7 +776,10 @@ impl App {
             Cmd::GitBranch => self.git_do(git_ui::Do::AskBranch(None), ctx),
             Cmd::CompareFile => self.compare_file(ctx),
             Cmd::NextChange | Cmd::PrevChange => self.go_change(cmd == Cmd::PrevChange),
+            // (Stopped by the debugger, it's what goes on.)
+            Cmd::Run if self.debug.stopped() == Some(crate::dap::Run::Site) => self.debug.go(crate::dap::Go::On),
             Cmd::Run => self.start_server(ctx),
+            Cmd::Debug | Cmd::DebugTest | Cmd::Break | Cmd::Resume | Cmd::StepOver | Cmd::StepInto | Cmd::StepOut | Cmd::RunToHere | Cmd::Pause | Cmd::Watch => self.debug_run(cmd, ctx),
             Cmd::Stop => self.stop_server(),
             Cmd::Site => self.open_site(ctx),
             Cmd::Terminal => self.toggle_terminal(ctx),
@@ -886,6 +901,7 @@ impl App {
         self.assist_news(&ctx);
         self.git_news(&ctx);
         self.tests_news(&ctx);
+        self.debug_news(&ctx);
         if self.ask.is_none() && self.palette.is_none() {
             self.choices_keys(&ctx);
         }
@@ -965,6 +981,7 @@ impl App {
         self.release_ui(&ctx);
         self.choices_ui(&ctx);
         self.peek_ui(&ctx);
+        self.break_ui(&ctx);
         self.palette_ui(&ctx);
         self.ask_ui(&ctx);
         if let Some((text, when)) = &self.note {
@@ -1024,7 +1041,8 @@ impl App {
         let marks = self.marks();
         let mut tints = self.text_tints();
         let (signs, notes) = self.test_signs();
-        tints.extend(notes.iter().map(|n| (n.0..n.0 + 1, look::RED.gamma_multiply(0.10))));
+        let (dots, now, notes) = self.debug_marks(notes);
+        tints.extend(notes.iter().filter(|n| n.bad && now.is_none_or(|x| x.0 != n.line)).map(|n| (n.line..n.line + 1, look::RED.gamma_multiply(0.10))));
         let test = self.test_at().and_then(|a| a.last().cloned());
         let d = &mut self.docs[self.active];
         if d.nb.is_some() {
@@ -1038,18 +1056,22 @@ impl App {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let unit = d.unit.clone();
-        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false, changes: &d.since.hunks, tints: &tints, signs: signs.as_deref(), notes: &notes };
+        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false, changes: &d.since.hunks, tints: &tints, signs: signs.as_deref(), notes: &notes, dots: dots.as_deref(), now };
         let Doc { b, s, view, .. } = d;
         let r = view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
         let lang = s.lang;
         let differs = !d.since.hunks.is_empty();
         let at = s.lang_at(b.rope.char_to_byte(b.caret().head));
         let known = self.assist.knows(at);
-        let chosen = crate::menu::text(&r, b, view, crate::menu::What { lang, known, file: d.path.is_some(), cell: false, differs, test });
-        let sign = view.sign.take();
+        let stopped = self.debug.stop().is_some();
+        let chosen = crate::menu::text(&r, b, view, crate::menu::What { lang, known, file: d.path.is_some(), cell: false, differs, test, stops: dots.is_some(), stopped });
+        let (sign, dot) = (view.sign.take(), view.dot.take());
         self.chosen(chosen, &ctx);
         if let Some(l) = sign {
             self.test_sign(l, &ctx);
+        }
+        if let Some((l, asked, at)) = dot {
+            self.dot_hit(l, asked, at);
         }
         self.assist_text(&ctx);
     }
@@ -1095,6 +1117,7 @@ impl App {
         ui.horizontal(|ui| {
             self.git_light(ui);
             self.server_light(ui);
+            self.debug_light(ui);
             self.tests_light(ui);
             let Some(d) = self.docs.get(self.active).filter(|d| !self.ide.orm.front && d.cmp.is_none()) else { return };
             if let Some(p) = &d.path {
@@ -1765,6 +1788,7 @@ impl eframe::App for App {
         self.assist = assist::Assist::default();
         self.git = git_ui::Git::default();
         self.tests = testing_ui::Tests::default();
+        self.stop_debugging();
         self.clone = None;
         self.docs.clear();
         self.active = tabs::NONE;

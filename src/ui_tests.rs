@@ -1947,3 +1947,320 @@ fn many_tests_stay_quick() {
         assert!(one.as_millis() < 30, "{one:?}");
     }
 }
+
+const SHOP_DEBUG: &str = "from django.http import Http404\nfrom django.shortcuts import render\n\n\ndef add(items):\n    total = 0\n    for i in items:\n        total += i\n    return total\n\n\ndef page(request):\n    items = [1, 2, 3]\n    name = \"мир\"\n    total = add(items)\n    return render(request, \"dbg.html\", {\"name\": name, \"total\": total})\n\n\ndef broken(request=None):\n    prices = {\"хлеб\": 1}\n    return prices[\"молоко\"]\n\n\ndef gone(request):\n    raise Http404(\"нет такого\")\n\n\ndef forever(request):\n    n = 0\n    while n >= 0:\n        n += 1\n    return render(request, \"dbg.html\", {})\n";
+
+/// The site and a test under the debugger, with a Python and a debugpy of
+/// their own.
+#[test]
+#[ignore]
+fn real_debug() {
+    use crate::app::ide::Tab;
+    use crate::dap::{Run, Why};
+    use crate::keys::Cmd;
+    use std::io::{Read, Write};
+    let mut t = start("debug", "index.html");
+    unsafe { std::env::set_var("VERSTAK_TOOLS", t.dir.join("tools dir")) };
+    let p = crate::django::Plan { parent: t.dir.clone(), name: "shop".into(), python: std::env::var("VERSTAK_PY").unwrap_or("3.13".into()), admin_password: "x".into(), git: false, ..Default::default() };
+    let mut j = crate::proc::Job::start("new", p.steps(), &Default::default());
+    while !j.poll() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(j.done, Some(true), "{:?}", j.lines);
+    let dir = p.dir().canonicalize().unwrap();
+    let (code, page) = (dir.join("main/dbg.py"), dir.join("templates/dbg.html"));
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(&code, SHOP_DEBUG).unwrap();
+    std::fs::write(&page, "<h1>{{ name }}</h1>\n<p>{{ total }}</p>\n").unwrap();
+    std::fs::write(dir.join("main/tests.py"), "from django.test import SimpleTestCase\n\nfrom main.dbg import add, broken\n\n\nclass SumTest(SimpleTestCase):\n    def test_sum(self):\n        got = add([1, 2])\n        self.assertEqual(got, 3)\n\n    def test_bad(self):\n        broken()\n").unwrap();
+    let urls = std::fs::read_to_string(dir.join("config/urls.py")).unwrap();
+    let urls = format!("{urls}\nfrom main import dbg\nurlpatterns = [path(\"dbg/\", dbg.page), path(\"bad/\", dbg.broken), path(\"gone/\", dbg.gone), path(\"ever/\", dbg.forever)] + urlpatterns\n");
+    std::fs::write(dir.join("config/urls.py"), urls).unwrap();
+    t.h.state_mut().open_for_test(&dir);
+    t.h.state_mut().ide.no_window();
+    t.h.state_mut().open_file_for_test(&code);
+    for _ in 0..4 {
+        t.h.step();
+    }
+    // (Several of these may be run at once.)
+    t.h.state_mut().ide.port = (8100 + std::process::id() % 800).to_string();
+    // What can't begin says why.
+    let settings = std::fs::read(dir.join("config/settings.py")).unwrap();
+    std::fs::write(dir.join("config/settings.py"), "import no_such_thing\n").unwrap();
+    t.key(NO, Key::F7);
+    t.wait_long(|h| !h.state().ide.running());
+    for _ in 0..4 {
+        t.h.step();
+    }
+    assert_eq!(t.h.state().ide.tab, Some(Tab::Server));
+    assert!(t.h.state().ide.server.as_ref().unwrap().lines.iter().any(|l| l.contains("no_such_thing")));
+    std::fs::write(dir.join("config/settings.py"), settings).unwrap();
+    t.h.state_mut().ide.tab = None;
+    for _ in 0..4 {
+        t.h.step();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let dot = |t: &mut T, l: usize| {
+        let at = { let a = t.h.state(); a.docs[a.active].view.dot_at(l) };
+        t.button(at, LEFT, true, NO);
+        t.button(at, LEFT, false, NO);
+        t.h.step();
+    };
+    let lines = |t: &T, p: &std::path::Path| t.h.state().debug.breaks.get(p).map(|v| v.iter().map(|b| b.line + 1).collect::<Vec<_>>()).unwrap_or_default();
+    dot(&mut t, 14);
+    dot(&mut t, 12);
+    dot(&mut t, 12);
+    assert_eq!(lines(&t, &code), [15]);
+    // (A line put over it, not saved: the place goes with its own.)
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(C, Key::Home);
+    t.key(NO, Key::Enter);
+    t.h.step();
+    assert_eq!(lines(&t, &code), [16]);
+    t.key(NO, Key::F7);
+    t.wait_long(|h| h.state().debug.ready() && h.state().ide.url.is_some());
+    assert!(t.dir.join("tools dir/debug").read_dir().unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".new")));
+    assert!(!t.h.state().docs[t.h.state().active].dirty());
+    let url = t.h.state().ide.url.clone().unwrap();
+    let host = url.trim_start_matches("http://").trim_end_matches('/').to_string();
+    let get = |path: &str| {
+        let (host, path) = (host.clone(), path.to_string());
+        std::thread::spawn(move || {
+            let mut s = std::net::TcpStream::connect(&host).unwrap();
+            write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").unwrap();
+            let mut b = Vec::new();
+            let _ = s.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let at = |t: &T| t.h.state().debug.stop().and_then(|s| s.frame()).map(|f| (f.path.file_name().unwrap().to_string_lossy().into_owned(), f.line + 1, f.name.clone()));
+    let full = |h: &mut Harness<'static, App>| h.state().debug.stop().is_some_and(|s| !s.locals().is_empty());
+    let is = |f: &str, l: usize, n: &str| Some((f.to_string(), l, n.to_string()));
+    let steps = |t: &mut T| for _ in 0..4 { t.h.step() };
+
+    let got = get("/dbg/");
+    t.wait_long(full);
+    steps(&mut t);
+    assert_eq!(at(&t), is("dbg.py", 16, "page"));
+    assert_eq!(t.h.state().ide.tab, Some(Tab::Debug));
+    t.shot("debug-stop");
+    // Into the function, a line on, out of it.
+    t.key(NO, Key::F11);
+    t.wait_long(full);
+    t.key(NO, Key::F10);
+    t.wait_long(|h| full(h) && h.state().debug.stop().unwrap().locals().iter().any(|v| v.name == "total"));
+    assert_eq!(at(&t), is("dbg.py", 8, "add"));
+    steps(&mut t);
+    assert_eq!(t.h.state().debug.stop().unwrap().frames.len(), 2);
+    t.shot("debug-inside");
+    t.key(Modifiers::SHIFT, Key::F11);
+    t.wait_long(|h| full(h) && h.state().debug.stop().unwrap().frame().unwrap().name == "page");
+    if at(&t).unwrap().1 == 16 {
+        t.key(NO, Key::F10);
+    }
+    t.wait_long(|h| full(h) && h.state().debug.stop().unwrap().frame().unwrap().line == 16);
+    // The console, a watch, a value changed (and one that can't be).
+    let log = |t: &T| t.h.state().debug.log.iter().map(|l| l.1.clone()).collect::<Vec<_>>();
+    let field = t.h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect().center()).max_by(|a, b| (a.x + a.y).total_cmp(&(b.x + b.y))).unwrap();
+    t.button(field, LEFT, true, NO);
+    t.button(field, LEFT, false, NO);
+    t.text("total * 2");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| h.state().debug.log.last().is_some_and(|l| l.1 == "12"));
+    t.text("nothing_such");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| h.state().debug.log.last().is_some_and(|l| l.1.contains("NameError")));
+    t.text("name = 'всем'");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| full(h) && h.state().debug.stop().unwrap().locals().iter().any(|v| v.name == "name" && v.value == "'всем'"));
+    t.h.state_mut().debug.watch.push("len(items) + total".into());
+    t.h.state_mut().debug.look();
+    t.wait_long(|h| h.state().debug.stop().unwrap().watched.values().any(|v| v.as_ref().is_ok_and(|v| v.value == "9")));
+    t.wait_long(full);
+    t.h.get_by_label_contains("items = [1, 2, 3]").click();
+    t.wait_long(|h| h.query_all_by_label("1 = 2").next().is_some());
+    // What's under the pointer.
+    let over = { let a = t.h.state(); let v = &a.docs[a.active].view; v.dot_at(15) + egui::vec2(95.0, 0.0) };
+    t.event(Event::PointerMoved(over));
+    t.wait_long(|h| h.state().assist.told().1.is_none() && h.state().assist.value().is_some());
+    assert_eq!(t.h.state().assist.value().as_deref(), Some("6  (int)"));
+    t.shot("debug-values");
+    // On to the template.
+    t.h.state_mut().open_file_for_test(&page);
+    steps(&mut t);
+    dot(&mut t, 1);
+    t.h.state_mut().run_for_test(Cmd::Resume);
+    t.wait_long(|h| full(h) && h.state().debug.stop().unwrap().frame().unwrap().path.extension().unwrap() == "html");
+    steps(&mut t);
+    assert_eq!(at(&t).unwrap().1, 2);
+    t.shot("debug-template");
+    // (F5 is `on` here, not a restart.)
+    t.key(NO, Key::F5);
+    let s = { while !got.is_finished() { t.h.step(); } got.join().unwrap() };
+    assert!(s.contains("<h1>всем</h1>\n<p>6</p>"), "{s}\n{:?}", log(&t));
+    assert!(t.h.state().debug.stop().is_none() && t.h.state().ide.running());
+    // An answer of Django's isn't an error; an error is.
+    let got = get("/gone/");
+    while !got.is_finished() { t.h.step(); }
+    assert!(got.join().unwrap().contains("404") && t.h.state().debug.stop().is_none());
+    let got = get("/bad/");
+    t.wait_long(full);
+    steps(&mut t);
+    assert_eq!((at(&t), &t.h.state().debug.stop().unwrap().why), (is("dbg.py", 22, "broken"), &Why::Error("KeyError".into(), "'молоко'".into())));
+    t.shot("debug-error");
+    t.key(NO, Key::F5);
+    while !got.is_finished() { t.h.step(); }
+    // What goes on for ever is paused, and let out.
+    let got = get("/ever/");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    t.h.state_mut().run_for_test(Cmd::Pause);
+    t.wait_long(full);
+    assert_eq!((at(&t).unwrap().2.as_str(), &t.h.state().debug.stop().unwrap().why), ("forever", &Why::Pause));
+    t.h.state_mut().debug.eval("n = -9", crate::dap::Ask::Set);
+    t.wait_long(|h| full(h) && h.state().debug.stop().unwrap().locals().iter().any(|v| v.value == "-9"));
+    t.h.state_mut().run_for_test(Cmd::Resume);
+    // (A place in the template stops this one too.)
+    t.wait_long(full);
+    t.h.state_mut().run_for_test(Cmd::Break);
+    assert!(lines(&t, &page).is_empty());
+    t.h.state_mut().run_for_test(Cmd::Resume);
+    while !got.is_finished() { t.h.step(); }
+    // A place that only tells, and one with a condition; run to a line.
+    {
+        let v = t.h.state_mut().debug.breaks.get_mut(&code).unwrap();
+        v[0].say = "итог {len(items)}".into();
+        v.push(crate::dap::Break { line: 8, on: true, cond: "i == 2".into(), ..Default::default() });
+        v.sort_by_key(|b| b.line);
+    }
+    t.h.state_mut().debug.told(&code);
+    t.wait_long(|h| h.state().debug.breaks.values().flatten().all(|b| b.sure == Some(true)));
+    let got = get("/dbg/");
+    t.wait_long(full);
+    assert_eq!(at(&t), is("dbg.py", 9, "add"));
+    assert!(t.h.state().debug.stop().unwrap().locals().iter().any(|v| v.name == "i" && v.value == "2"), "{:?}", t.h.state().debug.stop().unwrap().locals());
+    assert!(log(&t).contains(&"итог 3".to_string()), "{:?}", log(&t));
+    t.h.state_mut().debug.go_to(&code, 9);
+    t.wait_long(|h| full(h) && h.state().debug.stop().unwrap().frame().unwrap().line == 9);
+    t.key(NO, Key::F5);
+    while !got.is_finished() { t.h.step(); }
+    // Saved: runserver begins again, and still stops where it's told.
+    t.h.state_mut().open_file_for_test(&code);
+    steps(&mut t);
+    t.key(C, Key::Home);
+    t.key(NO, Key::Enter);
+    t.key(C, Key::S);
+    let n = t.h.state().ide.server.as_ref().unwrap().lines.len();
+    t.wait_long(|h| h.state().ide.server.as_ref().unwrap().lines[n..].iter().any(|l| l.contains("Quit the server")) && h.state().debug.ready());
+    let got = get("/dbg/");
+    t.wait_long(full);
+    assert_eq!(at(&t), is("dbg.py", 10, "add"));
+    // Stopped while it stands there: nothing's left.
+    t.key(Modifiers::SHIFT, Key::F5);
+    t.wait_long(|h| !h.state().ide.running() && !h.state().debug.active());
+    let _ = got.join();
+    // A test: its line, then the error in what it calls.
+    t.h.state_mut().open_file_for_test(&dir.join("main/tests.py"));
+    steps(&mut t);
+    t.h.state_mut().debug.breaks.clear();
+    dot(&mut t, 7);
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(C, Key::Home);
+    for _ in 0..5 {
+        t.key(NO, Key::ArrowDown);
+    }
+    t.key(C, Key::F7);
+    t.wait_long(full);
+    steps(&mut t);
+    assert_eq!((at(&t), t.h.state().debug.stopped()), (is("dbg.py", 23, "broken"), Some(Run::Tests)));
+    // (From what called it.)
+    t.h.state_mut().debug.choose(1);
+    t.wait_long(full);
+    assert_eq!(at(&t).unwrap().2, "test_bad");
+    t.h.state_mut().run_for_test(Cmd::Resume);
+    t.wait_long(full);
+    steps(&mut t);
+    assert_eq!(at(&t), is("tests.py", 8, "test_sum"));
+    t.shot("debug-test");
+    t.h.state_mut().run_for_test(Cmd::Resume);
+    t.wait_long(|h| !h.state().tests.running());
+    steps(&mut t);
+    assert_eq!(t.h.state().tests.suite.count(), (1, 0, 1, 0));
+    assert!(!t.h.state().debug.active());
+    unsafe { std::env::remove_var("VERSTAK_TOOLS") };
+}
+
+/// Places to stop at: put, asked about, kept, gone with their lines.
+#[test]
+fn breakpoints_by_the_numbers() {
+    use crate::keys::Cmd;
+    let mut t = start("code-breaks", "index.html");
+    let site = t.dir.join("site").canonicalize().unwrap();
+    let views = site.join("shop/views.py");
+    t.h.state_mut().open_for_test(&site);
+    t.h.state_mut().open_file_for_test(&views);
+    for _ in 0..4 {
+        t.h.step();
+    }
+    let at = |t: &T, l: usize| { let a = t.h.state(); a.docs[a.active].view.dot_at(l) };
+    let all = |t: &T| t.h.state().debug.breaks.get(&views).cloned().unwrap_or_default();
+    let p = at(&t, 6);
+    t.button(p, LEFT, true, NO);
+    t.button(p, LEFT, false, NO);
+    // The caret's line, by the key.
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(C, Key::End);
+    t.key(NO, Key::ArrowUp);
+    t.key(NO, Key::F9);
+    assert_eq!(all(&t).iter().map(|b| (b.line, b.text.as_str())).collect::<Vec<_>>(), [(6, "a = Article.objects.first()"), (8, "return render(request, \"shop/home.html\", {\"articles\": a, \"who\": who})")]);
+    // The right button puts one and asks.
+    let p = at(&t, 7);
+    t.button(p, egui::PointerButton::Secondary, true, NO);
+    t.button(p, egui::PointerButton::Secondary, false, NO);
+    for _ in 0..3 {
+        t.h.step();
+    }
+    t.text("who.pk > 3");
+    t.shot("break-ask");
+    t.key(NO, Key::Enter);
+    t.h.step();
+    assert_eq!((all(&t).len(), all(&t)[1].cond.as_str()), (3, "who.pk > 3"));
+    // Lines put over them, one taken out.
+    t.key(C, Key::Home);
+    t.key(NO, Key::Enter);
+    t.key(NO, Key::Enter);
+    assert_eq!(all(&t).iter().map(|b| b.line).collect::<Vec<_>>(), [8, 9, 10]);
+    let l = { let a = t.h.state(); a.docs[a.active].b.line_start(9) };
+    let n = t.h.state().active;
+    t.h.state_mut().docs[n].b.set_caret(crate::buffer::Caret::at(l));
+    t.key(C | Modifiers::SHIFT, Key::K);
+    t.h.step();
+    assert_eq!(all(&t).iter().map(|b| b.line).collect::<Vec<_>>(), [8, 9]);
+    t.h.state_mut().ide.tab = Some(crate::app::ide::Tab::Debug);
+    t.key(C, Key::S);
+    for _ in 0..4 {
+        t.h.step();
+    }
+    t.shot("breaks");
+    t.h.get_by_label_contains(crate::t("Останавливаться на ошибках", "Stop at errors"));
+    // Kept, and found again though the file was changed meanwhile.
+    t.h.state_mut().leave();
+    let text = std::fs::read_to_string(&views).unwrap();
+    std::fs::write(&views, format!("# one\n# two\n{text}")).unwrap();
+    let h = Harness::builder().with_size([1200.0, 750.0]).with_step_dt(1.0 / 60.0).wgpu().build_eframe({ let v = vec![site.clone(), views.clone()]; |cc| App::new(&cc.egui_ctx, v) });
+    t.h = h;
+    for _ in 0..5 {
+        t.h.step();
+    }
+    assert_eq!(all(&t).iter().map(|b| (b.line, b.on)).collect::<Vec<_>>(), [(10, true), (11, true)]);
+    // Not in what isn't the project's code; nothing to go on with.
+    t.h.state_mut().open_file_for_test(&site.join("style.css"));
+    t.h.step();
+    for c in [Cmd::Break, Cmd::StepOver, Cmd::Resume, Cmd::RunToHere, Cmd::Pause] {
+        t.h.state_mut().run_for_test(c);
+        t.h.step();
+    }
+    assert_eq!(t.h.state().debug.breaks.len(), 1);
+}

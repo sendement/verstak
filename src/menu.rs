@@ -31,6 +31,10 @@ pub struct What {
     pub differs: bool,
     /// The test at the caret.
     pub test: Option<String>,
+    /// A place to stop at can be here.
+    pub stops: bool,
+    /// The debugger has stopped.
+    pub stopped: bool,
 }
 
 fn item(ui: &mut Ui, name: &str, keys: &str, on: bool) -> bool {
@@ -56,6 +60,15 @@ pub fn text(resp: &Response, b: &Buffer, view: &mut View, w: What) -> Option<Cho
         }
         if let Some(n) = &w.test {
             cmd(ui, &mut out, Cmd::TestHere, &format!("{} {n}", t("Запустить", "Run")), true);
+            cmd(ui, &mut out, Cmd::DebugTest, &format!("{} {n}", t("Отладить", "Debug")), true);
+            ui.separator();
+        }
+        if w.stops {
+            cmd(ui, &mut out, Cmd::Break, t("Точка остановки", "Breakpoint"), true);
+            if w.stopped {
+                cmd(ui, &mut out, Cmd::RunToHere, t("Выполнить до этой строки", "Run to this line"), true);
+                cmd(ui, &mut out, Cmd::Watch, t("Следить за выражением", "Watch the expression"), word);
+            }
             ui.separator();
         }
         if w.known {

@@ -98,6 +98,8 @@ struct Hover {
     at: usize,
     rect: Rect,
     text: String,
+    /// The debugger's: what it is right now.
+    value: String,
     wrong: Vec<(Level, String)>,
 }
 
@@ -202,7 +204,7 @@ fn lang_id(l: Lang, p: &Path) -> &'static str {
     }
 }
 
-fn tools_dir() -> PathBuf {
+pub(super) fn tools_dir() -> PathBuf {
     if cfg!(test) {
         return std::env::var_os("VERSTAK_TOOLS").unwrap_or("/no/such".into()).into();
     }
@@ -408,6 +410,15 @@ impl Assist {
         matches!(l, Lang::Python | Lang::Html) || kinds(l).iter().any(|k| self.tools.contains_key(k))
     }
 
+    pub fn valued(&mut self, key: u64, at: usize, s: String) {
+        if let Some(h) = self.hover.as_mut().filter(|h| (h.key, h.at) == (key, at)) {
+            h.value = s;
+        }
+    }
+    #[cfg(test)]
+    pub fn value(&self) -> Option<String> {
+        self.hover.as_ref().map(|h| h.value.clone()).filter(|v| !v.is_empty())
+    }
     pub fn quiet(&mut self) {
         (self.popup, self.hover, self.sign, self.choices) = (None, None, None, None);
     }
@@ -1056,7 +1067,10 @@ impl App {
         if !name && wrong.is_empty() {
             return;
         }
-        self.assist.hover = Some(Hover { key: h.key, at, rect, text: String::new(), wrong });
+        self.assist.hover = Some(Hover { key: h.key, at, rect, text: String::new(), value: String::new(), wrong });
+        if name {
+            self.debug_hover(h.key, at);
+        }
         if name && let Some(k) = kinds(h.lang).first().copied().filter(|k| self.assist.caps(*k).is_some_and(|c| c.hover)) {
             let q = json!({"textDocument": {"uri": uri(&h.path)}, "position": self.assist.enc(k).place(&self.docs[h.doc].text().rope, at, h.lead)});
             self.assist.ask(k, "textDocument/hover", q, Want::Hover { key: h.key, at });
@@ -1196,10 +1210,16 @@ impl App {
                 });
             });
         }
-        let Some(o) = self.assist.hover.as_ref().filter(|o| !o.text.trim().is_empty() || !o.wrong.is_empty()) else { return };
+        let Some(o) = self.assist.hover.as_ref().filter(|o| !o.text.trim().is_empty() || !o.wrong.is_empty() || !o.value.is_empty()) else { return };
         egui::Area::new("hover".into()).fixed_pos(o.rect.left_bottom() + vec2(0.0, 4.0)).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(560.0);
+                if !o.value.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(clipped(&o.value, 600)).font(font.clone()).color(crate::view::AMBER)).wrap());
+                    if !o.text.trim().is_empty() || !o.wrong.is_empty() {
+                        ui.separator();
+                    }
+                }
                 for (l, w) in &o.wrong {
                     ui.horizontal_top(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());

@@ -16,6 +16,7 @@ pub enum Tab {
     Server,
     Tasks,
     Tests,
+    Debug,
     Terminal,
 }
 
@@ -49,6 +50,7 @@ pub struct Ide {
     docker_port: Option<u16>,
     /// To be run once it's known what there is.
     run_later: bool,
+    debug_later: bool,
     window: bool,
     pub task: Option<Job>,
     manage: String,
@@ -80,6 +82,7 @@ impl Default for Ide {
             docker_rx: None,
             docker_port: None,
             run_later: false,
+            debug_later: false,
             window: true,
             task: None,
             manage: String::new(),
@@ -171,7 +174,7 @@ impl App {
         if let Some(r) = take(&mut i.docker_rx) {
             i.docker = Some(r.unwrap_or(State::Missing));
             if std::mem::take(&mut i.run_later) {
-                self.start_server(ctx);
+                self.start_server_as(self.ide.debug_later, ctx);
             }
         }
         let i = &mut self.ide;
@@ -249,14 +252,29 @@ impl App {
         }
     }
 
+    /// (Debugged before, it is again.)
     pub(super) fn start_server(&mut self, ctx: &egui::Context) {
+        self.start_server_as(self.debug.on(crate::dap::Run::Site), ctx);
+    }
+
+    /// (The debugger works on this machine only, containers or not.)
+    pub(super) fn start_server_as(&mut self, debug: bool, ctx: &egui::Context) {
+        if debug {
+            // (Python sees only the disk.)
+            if let Some(dir) = self.ide.project.manage.clone()
+                && self.git_saved(&dir, ctx).is_none()
+            {
+                return;
+            }
+        }
+        self.debug.over(crate::dap::Run::Site);
         let i = &mut self.ide;
         let (Some(py), Some(dir)) = (i.project.python.clone(), i.project.manage.clone()) else {
             self.say(t("В папке нет manage.py или окружения .venv", "The folder has no manage.py or no .venv"));
             return;
         };
         if i.project.docker.is_some() && i.docker.is_none() {
-            i.run_later = true;
+            (i.run_later, i.debug_later) = (true, debug);
             return;
         }
         let was = i.running();
@@ -275,7 +293,7 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        if let Some(e) = i.docker.as_ref().and_then(State::engine).filter(|_| i.in_docker && i.project.docker.is_some()) {
+        if let Some(e) = i.docker.as_ref().and_then(State::engine).filter(|_| !debug && i.in_docker && i.project.docker.is_some()) {
             let free = was_docker.unwrap_or_else(|| free_port("127.0.0.1", port));
             let stop = e.step("stop", &dir, &["stop", "web"]);
             let mut steps = if was_docker.is_some() { vec![stop.clone()] } else { Vec::new() };
@@ -290,14 +308,16 @@ impl App {
         let free = free_port(&host, port);
         let at = format!("{host}:{free}");
         let mut steps = self.db_first();
-        steps.push(Step::run("runserver", &dir, py, &["manage.py", "runserver", &at]));
+        let run = Step::run("runserver", &dir, py.clone(), &["manage.py", "runserver", &at]);
+        steps.extend(if debug { self.debugged_step(run, &py, crate::dap::Run::Site, ctx) } else { vec![run] });
         let i = &mut self.ide;
         let mut j = Job::start("runserver", steps, ctx);
+        j.hard = debug;
         if free != port {
             j.lines.push(format!("{} {port} {} {free}", t("Порт", "Port"), t("занят, взят", "is taken, using")));
         }
         i.server = Some(j);
-        i.tab = Some(Tab::Server);
+        i.tab = Some(if debug { Tab::Debug } else { Tab::Server });
     }
 
     /// The project's own database started, if it's in a container.
@@ -668,18 +688,21 @@ impl App {
         look::without_lines(ui, |ui, own| egui::Panel::bottom("below").resizable(true).show_separator_line(false).default_size(240.0).min_size(90.0).max_size((ui.available_height() - 90.0).max(90.0)).frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 0 })).show(ui, |ui| {
             ui.set_style(own);
             ui.horizontal(|ui| {
-                for (x, name) in [(Tab::Server, t("Сайт", "Site")), (Tab::Tasks, t("Команды", "Commands")), (Tab::Tests, t("Тесты", "Tests")), (Tab::Terminal, t("Терминал", "Terminal"))] {
-                    if x == Tab::Tests && self.ide.project.manage.is_none() {
+                for (x, name) in [(Tab::Server, t("Сайт", "Site")), (Tab::Tasks, t("Команды", "Commands")), (Tab::Tests, t("Тесты", "Tests")), (Tab::Debug, t("Отладка", "Debug")), (Tab::Terminal, t("Терминал", "Terminal"))] {
+                    if matches!(x, Tab::Tests | Tab::Debug) && self.ide.project.manage.is_none() {
                         continue;
                     }
                     if ui.selectable_label(tab == x, name).clicked() && tab != x {
                         if x == Tab::Terminal { _ = self.terminal(&ctx) } else { self.ide.tab = Some(x) }
                     }
                 }
+                if tab == Tab::Debug {
+                    self.debug_bar(ui);
+                }
                 let j = match tab {
                     Tab::Server => self.ide.server.as_ref(),
                     Tab::Tasks => self.ide.task.as_ref(),
-                    Tab::Terminal | Tab::Tests => None,
+                    Tab::Terminal | Tab::Tests | Tab::Debug => None,
                 };
                 if tab == Tab::Tests
                     && let Some(a) = self.tests.words().0.and_then(|a| a.last().cloned())
@@ -717,6 +740,7 @@ impl App {
                         t.show(ui, s, size);
                     }
                 }
+                Tab::Debug => self.debug_ui(ui),
                 Tab::Tests => {
                     let (one, words) = self.tests.words();
                     let v = if one.is_some() { &words } else { &self.tests.suite.log };

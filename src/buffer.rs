@@ -48,6 +48,20 @@ struct Step {
     when: Instant,
 }
 
+/// How an edit moved the lines: `from`..=`to` were touched, `to` is `now`.
+#[derive(Clone, Copy, Debug)]
+pub struct Shift {
+    pub from: usize,
+    pub to: usize,
+    pub now: usize,
+    /// It began before anything the first line says.
+    pub head: bool,
+    /// It ended after the last line had begun to say something.
+    pub tail: bool,
+    /// Nothing was put in the place.
+    pub gone: bool,
+}
+
 pub struct Buffer {
     pub rope: Rope,
     /// Never empty, by place, not overlapping. `main` is the last added.
@@ -61,11 +75,13 @@ pub struct Buffer {
     saved: Option<usize>,
     /// For the syntax tree, taken by it.
     pub edits: Vec<InputEdit>,
+    /// For the places to stop at, taken by them.
+    pub shifts: Vec<Shift>,
 }
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
-        Buffer { rope: Rope::from_str(text), carets: vec![Caret::at(0)], main: 0, undo: Vec::new(), redo: Vec::new(), rev: 1, saved: Some(0), edits: Vec::new() }
+        Buffer { rope: Rope::from_str(text), carets: vec![Caret::at(0)], main: 0, undo: Vec::new(), redo: Vec::new(), rev: 1, saved: Some(0), edits: Vec::new(), shifts: Vec::new() }
     }
 
     pub fn len(&self) -> usize {
@@ -170,9 +186,14 @@ impl Buffer {
     fn raw(&mut self, r: Range<usize>, with: &str) {
         let (sb, eb) = (self.rope.char_to_byte(r.start), self.rope.char_to_byte(r.end));
         let (sp, ep) = (self.point(sb), self.point(eb));
+        let (head, tail) = (r.start <= self.line_indent(sp.row), r.end > self.line_indent(ep.row));
         self.rope.remove(r.clone());
         self.rope.insert(r.start, with);
         let nb = sb + with.len();
+        let now = self.rope.byte_to_line(nb);
+        if (sp.row, sp.row) != (ep.row, now) {
+            self.shifts.push(Shift { from: sp.row, to: ep.row, now, head, tail, gone: with.is_empty() });
+        }
         self.edits.push(InputEdit { start_byte: sb, old_end_byte: eb, new_end_byte: nb, start_position: sp, old_end_position: ep, new_end_position: self.point(nb) });
         self.rev += 1;
     }

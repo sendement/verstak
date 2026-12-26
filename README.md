@@ -55,6 +55,7 @@ Ctrl+Shift+G, through the system's own `git`:
 - the site run on this machine (F5) and shown in a window of its own (F6)
 - migrations, any manage.py command; a place in a traceback opens on a click
 - tests (Ctrl+Shift+T) by files and classes, by `manage.py test` or by pytest where the project is set up for it: all, those that failed, one by the sign at its line (Ctrl+F5: the one at the caret, Ctrl+Shift+F5: the last ones again), or the last ones on every save. What went wrong is said at the line where it did, in the test and in the project's own code; the traceback and what the test printed are below
+- a debugger ([debugpy](https://github.com/microsoft/debugpy), put into Verstak's own folder at the first start; the project isn't changed): F7 runs the site with it, Ctrl+F7 the test at the caret. A click to the left of a line's number (F9) puts a place to stop at, in Python and in templates; the right button gives it a condition, or has it write to the log instead of stopping. Errors that the project's code doesn't catch stop it too. Then F10, F11, Shift+F11 go by lines, F5 goes on, Ctrl+F10 runs to the caret; the values are by the lines, under the pointer and in the panel, where they can be changed, watched and played with in Python. It works on this machine, not in containers
 - packages: install, upgrade, remove
 - a terminal with the venv switched on (F4)
 
@@ -72,5 +73,4 @@ Ctrl+Shift+G, through the system's own `git`:
 
 ## Plans
 
-1. A debugger
-2. Settings in a window (now `~/.config/verstak/settings.json`)
+1. Settings in a window (now `~/.config/verstak/settings.json`)

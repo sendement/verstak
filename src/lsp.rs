@@ -200,14 +200,14 @@ impl Drop for Server {
     }
 }
 
-fn send(o: &mut impl Write, v: &Value) -> std::io::Result<()> {
+pub fn send(o: &mut impl Write, v: &Value) -> std::io::Result<()> {
     let b = serde_json::to_vec(v)?;
     write!(o, "Content-Length: {}\r\n\r\n", b.len())?;
     o.write_all(&b)?;
     o.flush()
 }
 
-fn read(r: &mut impl BufRead) -> Option<Value> {
+pub fn read(r: &mut impl BufRead) -> Option<Value> {
     let mut n = 0;
     loop {
         let mut l = String::new();
