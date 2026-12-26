@@ -455,10 +455,10 @@ fn body(ui: &mut Ui, cell: &mut Cell, i: usize, s: &'static Scheme, font: f32, n
         let unit = "    ";
         let kind = cell.kind;
         let Cell { b, s: syntax, view, find, .. } = &mut *cell;
-        let cx = Cx { scheme: s, font, unit, tab: 4, find, marks: &[], fit: true, changes: &[], tints: &[] };
+        let cx = Cx { scheme: s, font, unit, tab: 4, find, marks: &[], fit: true, changes: &[], tints: &[], signs: None, notes: &[] };
         let r = view.show(ui, text_id, &mut Ed { b, s: syntax, unit }, &cx);
         let code = kind == Kind::Code;
-        let what = crate::menu::What { lang: syntax.lang, known: known && code, file: false, cell: kind != Kind::Text, differs: false };
+        let what = crate::menu::What { lang: syntax.lang, known: known && code, file: false, cell: kind != Kind::Text, differs: false, test: None };
         if let Some(w) = crate::menu::text(&r, b, view, what) {
             ops.push(Op::Chosen(i, w));
         }

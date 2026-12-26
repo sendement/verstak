@@ -4,6 +4,7 @@
 
 use egui::{Color32, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
+use crate::django::testing::St;
 use crate::icons::{self, Ic};
 use crate::t;
 use crate::themes::{Rgb, Scheme, c, mix};
@@ -334,6 +335,31 @@ pub fn tick(ui: &mut Ui, rect: Rect, id: egui::Id, on: Option<bool>, name: &str)
         ui.painter().add(egui::Shape::line(line, Stroke::new(1.8, Color32::WHITE)));
     }
     r
+}
+
+/// What became of a test, as a sign: a triangle for one that hasn't been run.
+pub fn state(p: &egui::Painter, at: Pos2, size: f32, st: Option<St>, weak: Color32, time: f64) {
+    let r = size / 2.0;
+    let line = |v: &[(f32, f32)], col: Color32| p.add(egui::Shape::line(v.iter().map(|(x, y)| at + vec2(x * r, y * r)).collect(), Stroke::new((size * 0.14).max(1.5), col)));
+    match st {
+        None => {
+            let v = [(-0.5, -0.75), (0.8, 0.0), (-0.5, 0.75)].map(|(x, y)| at + vec2(x * r, y * r)).to_vec();
+            p.add(egui::Shape::convex_polygon(v, GREEN.gamma_multiply(0.9), Stroke::NONE));
+        }
+        Some(St::Ok) => _ = line(&[(-0.75, 0.05), (-0.2, 0.6), (0.8, -0.6)], GREEN),
+        Some(St::Fail | St::Error) => {
+            line(&[(-0.6, -0.6), (0.6, 0.6)], RED);
+            line(&[(-0.6, 0.6), (0.6, -0.6)], RED);
+        }
+        Some(St::Skip) => _ = line(&[(-0.6, 0.0), (0.6, 0.0)], weak),
+        Some(St::Wait) => _ = p.circle_stroke(at, r * 0.6, Stroke::new(1.2, weak)),
+        Some(St::Run) => {
+            let from = (time * 6.0) as f32;
+            let v = (0..=12).map(|i| from + i as f32 * 0.35).map(|a| at + vec2(a.cos(), a.sin()) * r * 0.7).collect();
+            p.add(egui::Shape::line(v, Stroke::new(1.6, BLUE)));
+            p.ctx().request_repaint();
+        }
+    }
 }
 
 /// A tab's ✕ on a round ground under the pointer; a dot for `changed`.

@@ -4,6 +4,7 @@
 pub mod docker;
 pub mod release;
 pub mod scan;
+pub mod testing;
 pub mod uv;
 
 use std::path::{Path, PathBuf};
@@ -436,6 +437,26 @@ pub fn freeze(dir: &Path, python: &Path) -> Result<(), String> {
 
 pub fn python_in(venv: &Path) -> PathBuf {
     venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" })
+}
+
+/// A project of ours just cloned: what sets it up.
+pub fn can_prepare(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("bootstrap.py")).is_ok_and(|s| s.starts_with("\"\"\"Sets the project up after a clone"))
+}
+
+/// …by a Python uv finds or brings, as another user may have none.
+pub fn prepare(dir: &Path) -> Vec<Step> {
+    let uv = uv::path();
+    let mut path: Vec<PathBuf> = uv.parent().map(Path::to_path_buf).into_iter().collect();
+    path.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths));
+    let v = std::fs::read_to_string(dir.join(".python-version")).unwrap_or_default();
+    let mut args = vec!["run", "--no-project"];
+    if !v.trim().is_empty() {
+        args.extend(["--python", v.trim()]);
+    }
+    args.push("bootstrap.py");
+    let path = std::env::join_paths(path).unwrap_or_default();
+    uv::with(vec![Step::run("bootstrap.py", dir, uv, &args).env("PATH", &path.to_string_lossy())])
 }
 
 /// What the open folder is.

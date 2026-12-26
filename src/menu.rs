@@ -29,6 +29,8 @@ pub struct What {
     pub cell: bool,
     /// From the last commit's.
     pub differs: bool,
+    /// The test at the caret.
+    pub test: Option<String>,
 }
 
 fn item(ui: &mut Ui, name: &str, keys: &str, on: bool) -> bool {
@@ -50,6 +52,10 @@ pub fn text(resp: &Response, b: &Buffer, view: &mut View, w: What) -> Option<Cho
         let picked = b.carets.iter().any(|k| !k.empty());
         if w.cell {
             cmd(ui, &mut out, Cmd::RunCell, t("Выполнить блок", "Run the cell"), true);
+            ui.separator();
+        }
+        if let Some(n) = &w.test {
+            cmd(ui, &mut out, Cmd::TestHere, &format!("{} {n}", t("Запустить", "Run")), true);
             ui.separator();
         }
         if w.known {

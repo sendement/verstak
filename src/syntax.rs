@@ -210,6 +210,11 @@ impl Syntax {
         self.layer_at(byte).map_or(self.lang, |l| l.lang)
     }
 
+    /// The whole text, parsed.
+    pub fn root(&self) -> Option<Node<'_>> {
+        self.layers.first().map(|l| l.tree.root_node())
+    }
+
     /// Whether the place is inside a string or a comment.
     pub fn in_text(&self, byte: usize) -> bool {
         let Some(l) = self.layer_at(byte) else { return false };

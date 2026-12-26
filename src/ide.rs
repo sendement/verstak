@@ -15,6 +15,7 @@ use crate::term::Term;
 pub enum Tab {
     Server,
     Tasks,
+    Tests,
     Terminal,
 }
 
@@ -420,6 +421,11 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let Some(py) = self.ide.project.python.clone() else {
                 ui.label(t("В этой папке нет окружения Python (.venv).", "There's no Python environment (.venv) in this folder."));
+                if django::can_prepare(&folder)
+                    && ui.add(look::tinted(crate::icons::Ic::Project, Some(t("Подготовить проект", "Set the project up")), look::GREEN)).on_hover_text(t("bootstrap.py из проекта: .venv, пакеты, .env и база", "The project's bootstrap.py: .venv, packages, .env and the database")).clicked()
+                {
+                    self.task("bootstrap.py", django::prepare(&folder), &ctx);
+                }
                 let req = folder.join("requirements.txt").is_file();
                 if ui.button(if req { t("Создать и поставить requirements.txt", "Make it and install requirements.txt") } else { t("Создать .venv", "Make .venv") }).clicked() {
                     let uv = django::uv::path();
@@ -535,16 +541,21 @@ impl App {
         ui.strong("manage.py");
         let mut go: Option<String> = None;
         let mut talk = None;
+        let mut tests = false;
         ui.horizontal_wrapped(|ui| {
             for (name, a, tip) in [
                 (t("Создать миграции", "Make migrations"), "makemigrations", t("Модели изменились: записать, как менять таблицы", "Models have changed: write down how to change the tables")),
                 (t("Применить", "Migrate"), "migrate", t("Изменить таблицы в базе", "Change the tables in the database")),
-                (t("Тесты", "Tests"), "test", "manage.py test"),
+                (t("Тесты", "Tests"), "test", t("Запустить все тесты", "Run all the tests")),
                 (t("Проверка", "Check"), "check", "manage.py check"),
             ] {
                 if ui.button(name).on_hover_text(tip).clicked() {
                     // (With its questions, which a plain run can't ask.)
-                    if a == "makemigrations" { self.open_migration(&ctx) } else { go = Some(a.into()) }
+                    match a {
+                        "makemigrations" => self.open_migration(&ctx),
+                        "test" => tests = true,
+                        _ => go = Some(a.into()),
+                    }
                 }
             }
             if ui.button("Shell").on_hover_text(t("Python с моделями проекта, в терминале", "Python with the project's models, in the terminal")).clicked() {
@@ -554,6 +565,9 @@ impl App {
                 talk = Some("createsuperuser");
             }
         });
+        if tests {
+            self.run(Cmd::TestAll, &ctx);
+        }
         let r = ui.add(egui::TextEdit::singleline(&mut self.ide.manage).id(Id::new("manage")).hint_text(t("другая команда, Enter", "another command, Enter")).desired_width(f32::INFINITY));
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.ide.manage.trim().is_empty() {
             go = Some(std::mem::take(&mut self.ide.manage));
@@ -654,7 +668,10 @@ impl App {
         look::without_lines(ui, |ui, own| egui::Panel::bottom("below").resizable(true).show_separator_line(false).default_size(240.0).min_size(90.0).max_size((ui.available_height() - 90.0).max(90.0)).frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 0 })).show(ui, |ui| {
             ui.set_style(own);
             ui.horizontal(|ui| {
-                for (x, name) in [(Tab::Server, t("Сайт", "Site")), (Tab::Tasks, t("Команды", "Commands")), (Tab::Terminal, t("Терминал", "Terminal"))] {
+                for (x, name) in [(Tab::Server, t("Сайт", "Site")), (Tab::Tasks, t("Команды", "Commands")), (Tab::Tests, t("Тесты", "Tests")), (Tab::Terminal, t("Терминал", "Terminal"))] {
+                    if x == Tab::Tests && self.ide.project.manage.is_none() {
+                        continue;
+                    }
                     if ui.selectable_label(tab == x, name).clicked() && tab != x {
                         if x == Tab::Terminal { _ = self.terminal(&ctx) } else { self.ide.tab = Some(x) }
                     }
@@ -662,8 +679,17 @@ impl App {
                 let j = match tab {
                     Tab::Server => self.ide.server.as_ref(),
                     Tab::Tasks => self.ide.task.as_ref(),
-                    Tab::Terminal => None,
+                    Tab::Terminal | Tab::Tests => None,
                 };
+                if tab == Tab::Tests
+                    && let Some(a) = self.tests.words().0.and_then(|a| a.last().cloned())
+                {
+                    ui.separator();
+                    ui.strong(a);
+                    if ui.small_button(t("Весь вывод", "The whole output")).clicked() {
+                        self.tests.show_all();
+                    }
+                }
                 if let Some(j) = j {
                     ui.separator();
                     ui.weak(&j.title);
@@ -691,6 +717,21 @@ impl App {
                         t.show(ui, s, size);
                     }
                 }
+                Tab::Tests => {
+                    let (one, words) = self.tests.words();
+                    let v = if one.is_some() { &words } else { &self.tests.suite.log };
+                    let (id, end) = (one.map(|a| a.join("/")), one.is_none());
+                    egui::Frame::new().fill(c(s.field)).corner_radius(look::RADIUS).inner_margin(6.0).show(ui, |ui| {
+                        ui.push_id(id, |ui| {
+                            if v.is_empty() {
+                                ui.weak(if end { t("Тесты ещё не запускались.", "The tests haven't been run yet.") } else { t("Тест ничего не напечатал.", "The test has printed nothing.") });
+                                ui.allocate_space(ui.available_size());
+                            } else {
+                                open = log(ui, v, size, s);
+                            }
+                        });
+                    });
+                }
                 _ => {
                     let j = if tab == Tab::Server { self.ide.server.as_ref() } else { self.ide.task.as_ref() };
                     egui::Frame::new().fill(c(s.field)).corner_radius(look::RADIUS).inner_margin(6.0).show(ui, |ui| match j {
@@ -708,6 +749,7 @@ impl App {
             self.refocus = true;
         }
         if let Some((p, l)) = open {
+            let p = self.ide.project.manage.as_ref().or(self.folder.as_ref()).map_or(p.clone(), |d| d.join(&p));
             self.open_at(&p, l, 0, 0);
         }
     }
@@ -1015,14 +1057,14 @@ pub fn steps(ui: &mut Ui, j: &Job, s: &Scheme) {
 /// Lines of output; a place in a file (a traceback's) opens on a click.
 pub fn log(ui: &mut Ui, lines: &[String], size: f32, s: &Scheme) -> Option<(PathBuf, usize)> {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r#"File "([^"<>]+)", line (\d+)"#).unwrap());
+    let re = RE.get_or_init(|| regex::Regex::new(r#"File "([^"<>]+)", line (\d+)|^((?:[A-Za-z]:)?[^\s:"]+\.py):(\d+): "#).unwrap());
     let font = FontId::monospace(size);
     let row = ui.fonts_mut(|f| f.row_height(&font)) + 1.0;
     let mut open = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::both().auto_shrink(false).stick_to_bottom(true).show_rows(ui, row, lines.len(), |ui, r| {
         for l in &lines[r] {
-            let place = re.captures(l).map(|m| (PathBuf::from(&m[1]), m[2].parse::<usize>().unwrap_or(1)));
+            let place = re.captures(l).map(|m| (PathBuf::from(m.get(1).or(m.get(3)).unwrap().as_str()), m.get(2).or(m.get(4)).unwrap().as_str().parse::<usize>().unwrap_or(1)));
             let bad = ["Error", "Exception", "error:", "Traceback", "FAILED"].iter().any(|w| l.contains(w));
             let col = if place.is_some() { c(s.accent) } else if bad { RED } else if l.starts_with("$ ") { c(s.weak) } else { c(s.text) };
             let g = ui.painter().layout_no_wrap(l.clone(), font.clone(), col);

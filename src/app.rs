@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "assist.rs"]
 pub mod assist;
+#[path = "clone_ui.rs"]
+pub mod clone_ui;
 #[path = "git_ui.rs"]
 pub mod git_ui;
 #[path = "ide.rs"]
@@ -26,6 +28,8 @@ pub mod release_ui;
 pub mod tabs;
 #[path = "notebook_ui.rs"]
 pub mod notebook_ui;
+#[path = "testing_ui.rs"]
+pub mod testing_ui;
 
 use crate::actions::{Ed, Find, indent_of, pattern};
 use crate::buffer::{Buffer, Caret};
@@ -50,11 +54,13 @@ pub struct Settings {
     pub format_on_save: bool,
     /// Installing the hints was put off.
     pub hints_later: bool,
+    /// The tests' database isn't made anew each time.
+    pub keep_test_db: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scheme: "darcula".into(), font: 14.0, scale: 1.0, tab: 2, hints: true, check: true, format_on_save: false, hints_later: false }
+        Settings { scheme: "darcula".into(), font: 14.0, scale: 1.0, tab: 2, hints: true, check: true, format_on_save: false, hints_later: false, keep_test_db: false }
     }
 }
 
@@ -72,6 +78,7 @@ struct Session {
     space: usize,
     expanded: Vec<PathBuf>,
     side_hidden: bool,
+    test_args: String,
 }
 
 fn config_dir() -> PathBuf {
@@ -103,6 +110,8 @@ pub struct Doc {
     pub cmp: Option<Box<crate::compare::Compare>>,
     /// What's changed in the text since the last commit.
     pub since: git_ui::Since,
+    /// The tests in the text.
+    pub tests: testing_ui::Here,
     pub path: Option<PathBuf>,
     pub b: Buffer,
     pub s: Syntax,
@@ -153,6 +162,7 @@ enum Side {
     Search,
     Git,
     Django,
+    Tests,
 }
 
 enum Ask {
@@ -241,6 +251,8 @@ pub struct App {
     pub ide: ide::Ide,
     pub assist: assist::Assist,
     pub git: git_ui::Git,
+    pub tests: testing_ui::Tests,
+    pub clone: Option<clone_ui::Cloning>,
 }
 
 impl App {
@@ -282,6 +294,8 @@ impl App {
             ide: ide::Ide::default(),
             assist: assist::Assist::default(),
             git: git_ui::Git::default(),
+            tests: testing_ui::Tests::default(),
+            clone: None,
         };
         a.look(ctx);
         a.new_space(String::new(), None);
@@ -290,6 +304,7 @@ impl App {
             if let Some(f) = session.folder.filter(|f| f.is_dir()) {
                 a.open_folder(f, ctx);
                 a.side = a.side.filter(|_| !session.side_hidden);
+                a.tests.args = session.test_args;
             }
             a.expanded.extend(session.expanded);
             let mut saved = session.spaces;
@@ -363,7 +378,7 @@ impl App {
                 open: docs.iter().filter_map(|d| Some((d.path.clone()?, d.b.caret().head))).collect(),
             }
         });
-        let s = Session { folder: self.folder.clone(), spaces: spaces.collect(), space: self.space, expanded: self.expanded.iter().cloned().collect(), side_hidden: self.side.is_none(), ..Default::default() };
+        let s = Session { folder: self.folder.clone(), spaces: spaces.collect(), space: self.space, expanded: self.expanded.iter().cloned().collect(), side_hidden: self.side.is_none(), test_args: self.tests.args.clone(), ..Default::default() };
         save("session.json", &s);
     }
 
@@ -377,6 +392,7 @@ impl App {
         self.search.hits.clear();
         self.ide.moved(&f);
         self.assist.moved();
+        self.tests = testing_ui::Tests::default();
         self.git = git_ui::Git::default();
         self.folder = Some(f);
         self.treed = None;
@@ -415,6 +431,16 @@ impl App {
         self.refocus = true;
     }
 
+    #[cfg(all(test, unix))]
+    #[allow(clippy::type_complexity)]
+    pub fn test_signs_for_test(&self) -> (Option<Vec<crate::view::Sign>>, Vec<(usize, String)>) {
+        self.test_signs()
+    }
+    #[cfg(test)]
+    pub fn test_at_for_test(&self) -> Option<crate::django::testing::At> {
+        self.test_at()
+    }
+
     #[cfg(test)]
     pub fn git_do_for_test(&mut self, what: &str) {
         use git_ui::Do;
@@ -442,7 +468,7 @@ impl App {
         let b = Buffer::new(&t.text);
         let s = Syntax::new(path.as_deref().map_or(Lang::Plain, Lang::of), &b.rope);
         let unit = indent_of(&b, &" ".repeat(self.settings.tab.clamp(1, 8)));
-        self.docs.push(Doc { id: self.next, space: self.here(), nb: None, cmp: None, since: git_ui::Since::default(), path, b, s, view: View::default(), unit, crlf: t.crlf, time: t.time, differs: false });
+        self.docs.push(Doc { id: self.next, space: self.here(), nb: None, cmp: None, since: git_ui::Since::default(), tests: testing_ui::Here::default(), path, b, s, view: View::default(), unit, crlf: t.crlf, time: t.time, differs: false });
         self.next += 1;
         self.active = self.docs.len() - 1;
         self.ide.orm.front = false;
@@ -533,6 +559,7 @@ impl App {
                 }
                 self.assist_saved();
                 self.git.soon();
+                self.tests_saved(&p);
                 true
             }
             Err(e) => {
@@ -713,6 +740,14 @@ impl App {
             Cmd::RunCell | Cmd::RunCellNext => self.run_cell(ctx, cmd == Cmd::RunCellNext),
             Cmd::NewProject => self.new_project(ctx),
             Cmd::Django => self.side = Some(Side::Django),
+            Cmd::Tests => self.side = Some(Side::Tests),
+            Cmd::TestAll => {
+                self.side = Some(Side::Tests);
+                self.test_run(Vec::new(), ctx);
+            }
+            Cmd::TestHere => self.test_here(ctx),
+            Cmd::TestAgain => self.test_again(ctx),
+            Cmd::TestFailed => self.test_failed(ctx),
             Cmd::Git => {
                 self.side = Some(Side::Git);
                 self.git.soon();
@@ -725,6 +760,7 @@ impl App {
                 self.side = Some(Side::Git);
                 self.git_do(git_ui::Do::Push, ctx);
             }
+            Cmd::GitClone => self.open_clone(),
             Cmd::GitBranch => self.git_do(git_ui::Do::AskBranch(None), ctx),
             Cmd::CompareFile => self.compare_file(ctx),
             Cmd::NextChange | Cmd::PrevChange => self.go_change(cmd == Cmd::PrevChange),
@@ -784,7 +820,9 @@ impl App {
                         self.open(&f);
                     }
                     Pick::Parent(f) => {
-                        if let Some(n) = &mut self.ide.new {
+                        if let Some(n) = &mut self.clone {
+                            n.parent = f;
+                        } else if let Some(n) = &mut self.ide.new {
                             n.plan.parent = f;
                         }
                     }
@@ -847,10 +885,11 @@ impl App {
         self.orm_news(&ctx);
         self.assist_news(&ctx);
         self.git_news(&ctx);
+        self.tests_news(&ctx);
         if self.ask.is_none() && self.palette.is_none() {
             self.choices_keys(&ctx);
         }
-        let blocked = self.ask.is_some() || self.assist.choices.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.ide.release.is_some() || self.ide.orm.dialog();
+        let blocked = self.ask.is_some() || self.assist.choices.is_some() || self.palette.is_some() || self.ide.new.is_some() || self.clone.is_some() || self.ide.release.is_some() || self.ide.orm.dialog();
         if !blocked {
             let in_text = self.docs.get(self.active).is_some_and(|d| ctx.memory(|m| m.has_focus(ed_id(d))));
             let focus = if in_text {
@@ -921,6 +960,7 @@ impl App {
             self.sheet_ui(&mut inner);
         });
         self.new_ui(&ctx);
+        self.clone_ui(&ctx);
         self.orm_dialogs(&ctx);
         self.release_ui(&ctx);
         self.choices_ui(&ctx);
@@ -982,7 +1022,10 @@ impl App {
         let ctx = ui.ctx().clone();
         self.assist_keys(&ctx);
         let marks = self.marks();
-        let tints = self.text_tints();
+        let mut tints = self.text_tints();
+        let (signs, notes) = self.test_signs();
+        tints.extend(notes.iter().map(|n| (n.0..n.0 + 1, look::RED.gamma_multiply(0.10))));
+        let test = self.test_at().and_then(|a| a.last().cloned());
         let d = &mut self.docs[self.active];
         if d.nb.is_some() {
             self.notebook_ui(ui);
@@ -995,15 +1038,19 @@ impl App {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let unit = d.unit.clone();
-        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false, changes: &d.since.hunks, tints: &tints };
+        let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false, changes: &d.since.hunks, tints: &tints, signs: signs.as_deref(), notes: &notes };
         let Doc { b, s, view, .. } = d;
         let r = view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
         let lang = s.lang;
         let differs = !d.since.hunks.is_empty();
         let at = s.lang_at(b.rope.char_to_byte(b.caret().head));
         let known = self.assist.knows(at);
-        let chosen = crate::menu::text(&r, b, view, crate::menu::What { lang, known, file: d.path.is_some(), cell: false, differs });
+        let chosen = crate::menu::text(&r, b, view, crate::menu::What { lang, known, file: d.path.is_some(), cell: false, differs, test });
+        let sign = view.sign.take();
         self.chosen(chosen, &ctx);
+        if let Some(l) = sign {
+            self.test_sign(l, &ctx);
+        }
         self.assist_text(&ctx);
     }
 
@@ -1035,7 +1082,7 @@ impl App {
             ui.add_space(ui.available_height() * 0.3);
             ui.label(RichText::new("Verstak").size(30.0).strong());
             ui.add_space(12.0);
-            for cmd in [Cmd::NewProject, Cmd::OpenFolder, Cmd::OpenFile, Cmd::NewTab, Cmd::NewNotebook, Cmd::Commands] {
+            for cmd in [Cmd::NewProject, Cmd::GitClone, Cmd::OpenFolder, Cmd::OpenFile, Cmd::NewTab, Cmd::NewNotebook, Cmd::Commands] {
                 let r = keys::ALL.iter().find(|r| r.0 == cmd).unwrap();
                 if ui.add_sized([300.0, 28.0], egui::Button::new(keys::name(r)).shortcut_text(keys::keys(r))).clicked() {
                     self.run(cmd, &ctx);
@@ -1048,6 +1095,7 @@ impl App {
         ui.horizontal(|ui| {
             self.git_light(ui);
             self.server_light(ui);
+            self.tests_light(ui);
             let Some(d) = self.docs.get(self.active).filter(|d| !self.ide.orm.front && d.cmp.is_none()) else { return };
             if let Some(p) = &d.path {
                 let p = self.folder.as_ref().and_then(|f| p.strip_prefix(f).ok()).unwrap_or(p);
@@ -1177,6 +1225,7 @@ impl App {
             (Some(Side::Search), Some(f)) => self.search_ui(ui, f),
             (Some(Side::Django), Some(f)) => self.django_ui(ui, f),
             (Some(Side::Git), Some(_)) => self.git_ui(ui),
+            (Some(Side::Tests), Some(_)) => self.tests_ui(ui),
             (_, Some(f)) => {
                 let r = ui.add(egui::Label::new(RichText::new(f.file_name().unwrap_or_default().to_string_lossy()).strong()).sense(Sense::click())).on_hover_text(f.to_string_lossy());
                 r.context_menu(|ui| self.entry_menu(ui, &f, true, true));
@@ -1715,6 +1764,8 @@ impl eframe::App for App {
         self.ide = ide::Ide::default();
         self.assist = assist::Assist::default();
         self.git = git_ui::Git::default();
+        self.tests = testing_ui::Tests::default();
+        self.clone = None;
         self.docs.clear();
         self.active = tabs::NONE;
     }

@@ -430,7 +430,7 @@ impl App {
 
     /// The project's open files, saved: git sees only the disk. Which they
     /// were; None: something is to be answered first.
-    fn git_saved(&mut self, root: &Path, ctx: &egui::Context) -> Option<Vec<String>> {
+    pub(super) fn git_saved(&mut self, root: &Path, ctx: &egui::Context) -> Option<Vec<String>> {
         let all: Vec<(u64, String)> = self.docs.iter().filter(|d| d.dirty()).filter_map(|d| Some((d.id, inside(root, d.path.as_ref()?)?))).collect();
         for (id, _) in &all {
             if !self.save(*id, false, ctx) {
@@ -754,6 +754,9 @@ impl App {
                 if ui.add_enabled(!self.git.busy(), look::tinted(Ic::Branch, Some(t("Создать репозиторий", "Create a repository")), look::GREEN)).clicked() {
                     act = Some(Do::Init);
                 }
+                if ui.button(t("Клонировать другой…", "Clone another one…")).clicked() {
+                    self.open_clone();
+                }
                 self.git_wrong(ui, &mut act);
                 if let Some(a) = act {
                     self.git_do(a, &ctx);
@@ -808,7 +811,7 @@ impl App {
         }
     }
 
-    fn boxed(&self, ui: &mut Ui, col: Color32, f: impl FnOnce(&mut Ui)) {
+    pub(super) fn boxed(&self, ui: &mut Ui, col: Color32, f: impl FnOnce(&mut Ui)) {
         ui.add_space(3.0);
         egui::Frame::new().fill(col.gamma_multiply(0.12)).stroke(Stroke::new(1.0, col.gamma_multiply(0.5))).corner_radius(look::RADIUS).inner_margin(6.0).show(ui, |ui| {
             ui.set_width(ui.available_width());

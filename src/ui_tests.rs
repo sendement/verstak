@@ -1613,3 +1613,337 @@ fn git_asks_whose_commits() {
     assert_eq!(std::fs::read_to_string(&empty).unwrap(), "");
     unsafe { std::env::remove_var("GIT_CONFIG_GLOBAL") };
 }
+
+const SHOP_TESTS: &str = "from django.test import TestCase, SimpleTestCase\n\nfrom main.views import broken\n\n\nclass PagesTest(TestCase):\n    def test_home(self):\n        self.assertEqual(self.client.get(\"/\").status_code, 200)\n\n    def test_nowhere(self):\n        \"\"\"\n        def test_quoted(self): ...\n        \"\"\"\n        print(\"слово теста\")\n        page = self.client.get(\"/nowhere/\")\n        self.assertEqual(page.status_code, 200)\n\n    def test_error(self):\n        broken()\n\n\nclass SumTest(SimpleTestCase):\n    def test_sum(self):\n        self.assertEqual(1 + 1, 2)\n";
+
+/// Tests found, run whole, one by one and again; with the project's own Python.
+fn tests_of_a_project(name: &str, pytest: bool) {
+
+    use crate::django::testing::{At, St};
+    use crate::keys::Cmd;
+    let mut t = start(name, "index.html");
+    let mut p = crate::django::Plan { parent: t.dir.clone(), name: "shop".into(), python: "3.13".into(), admin_password: "x".into(), git: false, ..Default::default() };
+    p.extras = crate::django::EXTRAS.iter().map(|e| pytest && e.package == "pytest-django").collect();
+    let mut j = crate::proc::Job::start("new", p.steps(), &Default::default());
+    while !j.poll() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(j.done, Some(true), "{:?}", j.lines);
+    let dir = p.dir().canonicalize().unwrap();
+    let file = dir.join("main/tests.py");
+    std::fs::write(&file, SHOP_TESTS).unwrap();
+    let views = std::fs::read_to_string(dir.join("main/views.py")).unwrap();
+    std::fs::write(dir.join("main/views.py"), format!("{views}\n\ndef broken():\n    raise KeyError(\"цена\")\n")).unwrap();
+    std::fs::write(dir.join("main/test_bad.py"), "import nothing_here\n").unwrap();
+    t.h.state_mut().open_for_test(&dir);
+    t.h.step();
+    let at = |s: &str| -> At { std::iter::once("main/tests.py").chain(s.split(' ').filter(|s| !s.is_empty())).map(String::from).collect() };
+    let rest = |t: &mut T| {
+        t.wait_long(|h| h.state().tests.settled());
+        for _ in 0..3 {
+            t.h.step();
+        }
+    };
+    let count = |t: &T| t.h.state().tests.suite.count();
+
+
+    // Looked for when the panel's opened; what can't be imported is seen.
+    t.key(C | Modifiers::SHIFT, Key::T);
+    rest(&mut t);
+    assert_eq!(t.h.state().tests.suite.known.len(), 4, "{:?} {:?}", t.h.state().tests.suite.log, t.h.state().tests.wrong);
+    assert_eq!(count(&t), (0, 0, 1, 0));
+    t.shot(&format!("{name}-found"));
+    t.h.get_by_label(crate::t("Все тесты", "All tests")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().tests.running());
+    rest(&mut t);
+    assert_eq!(count(&t), (2, 0, 3, 0), "{:#?}", t.h.state().tests.suite.log);
+    let o = t.h.state().tests.suite.results[&at("PagesTest test_nowhere")].clone();
+    assert!(o.st == St::Fail && o.said.contains("404 != 200") && o.out.contains("слово теста") && o.places == [("main/tests.py".to_string(), 16, "self.assertEqual(page.status_code, 200)".to_string())], "{o:?}");
+    let o = &t.h.state().tests.suite.results[&at("PagesTest test_error")];
+    assert!(o.said.contains("цена") && o.places.last().unwrap().0 == "main/views.py", "{o:?}");
+    // The row of one that failed: to its line, with what it said below.
+    t.h.get_by_label("test_nowhere").click();
+    for _ in 0..4 {
+        t.h.step();
+    }
+    {
+        let a = t.h.state();
+        let b = &a.docs[a.active].b;
+        assert_eq!(b.line_of(b.caret().head), 15);
+        assert_eq!(a.ide.tab, Some(crate::app::ide::Tab::Tests));
+    }
+    t.shot(&format!("{name}-failed"));
+    // (Python takes a file of the same size and second for the one it knows.)
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // Mended (and not saved): run by its sign, the others stay as they were.
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(NO, Key::End);
+    t.key(NO, Key::ArrowLeft);
+    for _ in 0..3 {
+        t.key(NO, Key::Backspace);
+    }
+    t.text("404");
+    assert!(t.body().contains("page.status_code, 404)"), "{}", t.body());
+    let sign = t.h.query_all_by_label_contains(&format!("{} test_nowhere", crate::t("Запустить", "Run"))).map(|n| n.rect().center()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    t.h.hover_at(sign);
+    t.h.step();
+    t.h.drag_at(sign);
+    t.h.step();
+    t.h.drop_at(sign);
+    t.h.step();
+    t.wait_long(|h| h.state().tests.running());
+    rest(&mut t);
+    assert_eq!(count(&t), (3, 0, 2, 0), "{:?}", t.h.state().tests.suite.results);
+    assert_eq!(t.h.state().tests.suite.known.len(), 4);
+    // By the keys, at the caret; the class when it isn't in a test.
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(C, Key::End);
+    t.key(C, Key::F5);
+    rest(&mut t);
+    let log = t.h.state().tests.suite.log[0].clone();
+    assert!(log.ends_with(if pytest { "main/tests.py::SumTest::test_sum" } else { "main.tests.SumTest.test_sum" }), "{log}");
+    t.key(C, Key::Home);
+    assert_eq!(t.h.state().test_at_for_test(), Some(at("")));
+    // The failed ones; the error's place in the views is said there too.
+    t.h.state_mut().run_for_test(Cmd::TestFailed);
+    rest(&mut t);
+    assert_eq!(count(&t), (3, 0, 2, 0));
+    assert!(t.h.state().tests.suite.results.contains_key(&vec!["main/test_bad.py".to_string()]), "{:?}", t.h.state().tests.suite.results.keys());
+    t.h.state_mut().open_file_for_test(&dir.join("main/views.py"));
+    t.h.step();
+    t.key(C, Key::End);
+    t.shot(&format!("{name}-views"));
+    // On every save.
+    t.h.get_by_label(crate::t("Запускать последние тесты при каждом сохранении", "Run the last tests on every save")).click();
+    t.h.step();
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(C, Key::End);
+    t.text("\n# x");
+    t.key(C, Key::S);
+    t.wait_long(|h| h.state().tests.running());
+    rest(&mut t);
+    // A project that can't start: why, in a word.
+    std::fs::write(dir.join("config/settings.py"), "import no_such_thing\n").unwrap();
+    t.h.state_mut().run_for_test(Cmd::TestAll);
+    rest(&mut t);
+    assert!(t.h.state().tests.wrong.as_ref().is_some_and(|w| w.contains("no_such_thing")), "{:?}", t.h.state().tests.wrong);
+    t.shot(&format!("{name}-wrong"));
+}
+
+#[test]
+#[ignore]
+fn real_tests_django() {
+    tests_of_a_project("tests-django", false);
+}
+
+#[test]
+#[ignore]
+fn real_tests_pytest() {
+    tests_of_a_project("tests-pytest", true);
+}
+
+#[test]
+fn git_clones() {
+    crate::git::for_tests();
+    let mut t = start("clone", "index.html");
+    let site = t.dir.join("site");
+    for a in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+        crate::git::run(&site, a).unwrap();
+    }
+    std::fs::create_dir_all(t.dir.join("sites/taken")).unwrap();
+    std::fs::write(t.dir.join("sites/taken/x"), "").unwrap();
+    let parent = t.dir.join("sites");
+    t.h.state_mut().run_for_test(crate::keys::Cmd::GitClone);
+    t.h.step();
+    t.h.step();
+    t.h.state_mut().clone.as_mut().unwrap().parent = parent.clone();
+    // What isn't there: said, and it can be tried again.
+    t.text(t.dir.join("nothing.git").to_str().unwrap());
+    assert_eq!(t.h.state().clone.as_ref().unwrap().name, "nothing");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| h.state().clone.as_ref().unwrap().wrong.is_some());
+    t.h.step();
+    t.shot("clone-wrong");
+    assert!(!parent.join("nothing").exists());
+    {
+        let c = t.h.state_mut().clone.as_mut().unwrap();
+        (c.url, c.name) = (site.to_string_lossy().into_owned(), "taken".into());
+    }
+    t.h.step();
+    t.h.get_by_label(crate::t("Такая папка уже есть, и она не пустая", "There's such a folder already, and it isn't empty"));
+    t.h.state_mut().clone.as_mut().unwrap().name = "mine".into();
+    t.h.step();
+    t.h.get_by_label(crate::t("Клонировать", "Clone")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().clone.is_none());
+    git_rest(&mut t);
+    assert_eq!(t.h.state().folder.as_ref().unwrap(), &parent.join("mine").canonicalize().unwrap());
+    assert_eq!(t.h.state().git.repo().unwrap().log.len(), 1);
+    assert_eq!(std::fs::read_to_string(parent.join("taken/x")).unwrap(), "");
+}
+
+/// Without Django: what stands for Python says what the script would.
+#[cfg(unix)]
+#[test]
+fn tests_in_the_panel_and_by_the_text() {
+    use crate::django::testing::St;
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = start("code-tests", "index.html");
+    let site = t.dir.join("site").canonicalize().unwrap();
+    let text = "from django.test import TestCase\n\n\nclass PagesTest(TestCase):\n    def test_one(self):\n        pass\n\n    def test_two(self):\n        self.assertEqual(1, 2)\n\n\nclass Same(PagesTest):\n    pass\n";
+    std::fs::write(site.join("shop/tests.py"), text).unwrap();
+    let test = |c: &str, n: &str, l: usize| format!("{{\"at\": [\"shop/tests.py\", \"{c}\", \"{n}\"], \"run\": \"shop.tests.{c}.{n}\", \"line\": {l}}}");
+    let plan = |v: &[String]| format!("@@verstak@@{{\"e\": \"plan\", \"tests\": [{}]}}", v.join(", "));
+    let at = "\"at\": [\"shop/tests.py\", \"PagesTest\",";
+    let all = [test("PagesTest", "test_one", 5), test("PagesTest", "test_two", 8), test("Same", "test_one", 5), test("Same", "test_two", 8)];
+    let two = format!("@@verstak@@{{\"e\": \"start\", {at} \"test_two\"]}}\nпечать@@verstak@@{{\"e\": \"fail\", {at} \"test_two\"], \"message\": \"1 != 2\", \"text\": \"Traceback:\\n  File \\\"shop/tests.py\\\", line 9, in test_two\", \"places\": [[\"shop/tests.py\", 9]]}}\n@@verstak@@{{\"e\": \"stop\", {at} \"test_two\"], \"time\": 0.25}}");
+    let one = format!("@@verstak@@{{\"e\": \"start\", {at} \"test_one\"]}}\n@@verstak@@{{\"e\": \"ok\", {at} \"test_one\"]}}\n@@verstak@@{{\"e\": \"stop\", {at} \"test_one\"], \"time\": 0.5}}");
+    let py = site.join(".venv/bin/python");
+    std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+    // $4: list or run; the last one: what to run.
+    let sh = format!("#!/bin/sh\nfor last; do :; done\ncase \"$4 $last\" in\nlist*) cat <<'X'\n{}\nX\n;;\n*test_two) cat <<'X'\n{}\n{two}\nX\nexit 1;;\n'run run') cat <<'X'\nCreating test database\n{}\n{one}\n{two}\nX\nexit 1;;\nesac\n", plan(&all), plan(&all[1..2]), plan(&all));
+    std::fs::write(&py, sh).unwrap();
+    std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+    t.h.state_mut().open_for_test(&site);
+    t.h.state_mut().open_file_for_test(&site.join("shop/tests.py"));
+    t.h.step();
+    t.key(C | Modifiers::SHIFT, Key::T);
+    let rest = |t: &mut T| {
+        t.wait_long(|h| h.state().tests.settled());
+        for _ in 0..3 {
+            t.h.step();
+        }
+    };
+    rest(&mut t);
+    assert_eq!(t.h.state().tests.suite.known.len(), 4, "{:?}", t.h.state().tests.wrong);
+    t.h.get_by_label(crate::t("Все тесты", "All tests")).click();
+    t.h.step();
+    rest(&mut t);
+    let count = |t: &T| t.h.state().tests.suite.count();
+    // (The other two were never told of: they aren't taken for passed.)
+    assert_eq!(count(&t), (1, 0, 1, 0), "{:?}", t.h.state().tests.suite.log);
+    t.shot("tests");
+    // A line put over it all: what's said goes down with its line.
+    t.h.state_mut().refocus_for_test();
+    t.h.step();
+    t.key(C, Key::Home);
+    t.key(NO, Key::Enter);
+    let (signs, notes) = t.h.state().test_signs_for_test();
+    assert_eq!(notes, [(9, "1 != 2".to_string())]);
+    let v: Vec<_> = signs.unwrap().iter().map(|s| (s.line, s.st)).collect();
+    assert_eq!(v, [(4, Some(St::Fail)), (5, Some(St::Ok)), (8, Some(St::Fail)), (12, None)]);
+    // The one at the caret, from an empty line under it; the other stays.
+    let l = t.h.state().docs[t.h.state().active].b.line_start(10);
+    t.h.state_mut().docs[1].b.set_caret(crate::buffer::Caret::at(l));
+    t.key(C, Key::F5);
+    rest(&mut t);
+    let a = t.h.state();
+    assert_eq!((count(&t), a.tests.suite.log[0].as_str(), a.docs[1].dirty()), ((1, 0, 1, 0), "$ python manage.py test shop.tests.PagesTest.test_two", false));
+    // Mended by hand: nothing's said where the line is another.
+    // (The canned answer has the line's number of before, the `def`'s now.)
+    t.key(NO, Key::ArrowUp);
+    t.key(NO, Key::ArrowUp);
+    t.key(NO, Key::End);
+    t.text("  # ?");
+    assert!(t.h.state().test_signs_for_test().1.is_empty(), "{:?}", t.h.state().test_signs_for_test().1);
+}
+
+/// What a clone of our project needs is set up by a button.
+#[test]
+#[ignore]
+fn real_prepare() {
+    let mut t = start("prepare", "index.html");
+    let p = crate::django::Plan { parent: t.dir.clone(), name: "shop".into(), python: "3.13".into(), admin_password: "x".into(), ..Default::default() };
+    let mut j = crate::proc::Job::start("new", p.steps(), &Default::default());
+    while !j.poll() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(j.done, Some(true), "{:?}", j.lines);
+    crate::git::run(&p.dir(), &["add", "-A"]).unwrap();
+    crate::git::run(&p.dir(), &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "one"]).unwrap();
+    t.h.state_mut().run_for_test(crate::keys::Cmd::GitClone);
+    t.h.step();
+    {
+        let c = t.h.state_mut().clone.as_mut().unwrap();
+        (c.url, c.name, c.parent) = (p.dir().to_string_lossy().into_owned(), "copy".into(), t.dir.clone());
+    }
+    t.h.step();
+    t.h.get_by_label(crate::t("Клонировать", "Clone")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().clone.is_none());
+    t.h.step();
+    t.h.step();
+    t.shot("clone-opened");
+    t.h.get_by_label(crate::t("Подготовить проект", "Set the project up")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().ide.task.as_ref().is_some_and(|j| j.done.is_some()));
+    let j = t.h.state().ide.task.as_ref().unwrap();
+    assert_eq!(j.done, Some(true), "{:?}", j.lines);
+    t.wait_long(|h| h.state().ide.project.python.is_some());
+    assert!(t.dir.join("copy/db.sqlite3").exists());
+    t.shot("clone-ready");
+}
+
+/// A clone from GitHub, with its percents.
+#[test]
+#[ignore]
+fn real_clone() {
+    let mut t = start("far-clone", "index.html");
+    t.h.state_mut().run_for_test(crate::keys::Cmd::GitClone);
+    t.h.step();
+    t.h.step();
+    t.h.state_mut().clone.as_mut().unwrap().parent = t.dir.clone();
+    t.text("github.com/lucide-icons/no-such-repository");
+    t.key(NO, Key::Enter);
+    t.wait_long(|h| h.state().clone.as_ref().unwrap().wrong.is_some());
+    t.h.step();
+    t.shot("clone-closed");
+    t.h.state_mut().clone.as_mut().unwrap().url = "https://github.com/sendement/verstak".into();
+    t.h.state_mut().clone.as_mut().unwrap().name = "v".into();
+    t.h.step();
+    t.h.get_by_label(crate::t("Клонировать", "Clone")).click();
+    t.h.step();
+    t.wait_long(|h| h.state().clone.as_ref().is_none_or(|c| c.job.as_ref().is_some_and(|j| j.lines.iter().any(|l| l.contains("Receiving objects:  2") || l.contains("Receiving objects:  5")))));
+    t.shot("clone-goes");
+    t.wait_long(|h| h.state().clone.is_none());
+    assert!(t.dir.join("v/Cargo.toml").exists());
+}
+
+/// A panel with thousands of tests: how long a frame takes with a news of each.
+#[test]
+fn many_tests_stay_quick() {
+    use crate::django::testing::Kind;
+    let mut t = start("code-many", "index.html");
+    let site = t.dir.join("site").canonicalize().unwrap();
+    let py = site.join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
+    std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+    std::fs::write(&py, "").unwrap();
+    t.h.state_mut().open_for_test(&site);
+    let at = |i: usize| format!("[\"app{}/tests.py\", \"Case{}\", \"test_{i}\"]", i / 200, i / 20);
+    let plan: Vec<String> = (0..5000).map(|i| format!("{{\"at\": {}, \"run\": \"x.{i}\", \"line\": {i}}}", at(i))).collect();
+    let g = &mut t.h.state_mut().tests;
+    g.suite.begin(vec![]);
+    g.suite.line(&site, Kind::Django, &format!("@@verstak@@{{\"e\": \"plan\", \"tests\": [{}]}}", plan.join(",")));
+    t.key(C | Modifiers::SHIFT, Key::T);
+    let from = Instant::now();
+    for i in 0..60 {
+        let g = &mut t.h.state_mut().tests;
+        for k in 0..20 {
+            for e in ["start", if k == 7 { "fail" } else { "ok" }, "stop"] {
+                g.suite.line(&site, Kind::Django, &format!("@@verstak@@{{\"e\": \"{e}\", \"at\": {}, \"message\": \"no\"}}", at(i * 20 + k)));
+            }
+        }
+        g.stale_for_test();
+        t.h.step();
+    }
+    let one = from.elapsed() / 60;
+    println!("a frame: {one:?}");
+    t.shot("tests-many");
+    if !cfg!(debug_assertions) {
+        assert!(one.as_millis() < 30, "{one:?}");
+    }
+}

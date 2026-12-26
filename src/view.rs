@@ -11,6 +11,7 @@ use regex::Regex;
 
 use crate::actions::{Act, Ed, Find};
 use crate::buffer::{Buffer, Caret};
+use crate::django::testing::St;
 use crate::git::Hunk;
 use crate::syntax::{Lang, Tok};
 use crate::themes::{Scheme, c, mix};
@@ -54,6 +55,8 @@ pub struct View {
     same: Option<((u64, Range<usize>), Vec<Range<usize>>)>,
     /// The sign of a change clicked (which), and where to tell about it.
     pub change: Option<(usize, Pos2)>,
+    /// A test's sign clicked: its line.
+    pub sign: Option<usize>,
     /// Scrolled by the line numbers' side, next frame.
     push: f32,
     #[cfg(test)]
@@ -87,6 +90,18 @@ pub struct Cx<'a> {
     pub changes: &'a [Hunk],
     /// Lines on a ground of their own colour (a merge's conflicts).
     pub tints: &'a [(Range<usize>, Color32)],
+    /// Tests by the line numbers; None: it's no file of tests.
+    pub signs: Option<&'a [Sign]>,
+    /// Said after a line's end.
+    pub notes: &'a [(usize, String)],
+}
+
+/// A test's (or a class's) line, to be run by a click.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sign {
+    pub line: usize,
+    pub st: Option<St>,
+    pub tip: String,
 }
 
 /// A place underlined with a wave.
@@ -243,7 +258,7 @@ impl View {
         let font = FontId::monospace(cx.font);
         let (cw, row) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * 1.3).round()));
         let digits = ed.b.lines().to_string().len().max(3);
-        let gutter = cw * (digits as f32 + 2.5);
+        let gutter = cw * (digits as f32 + 2.5) + if cx.signs.is_some() { row } else { 0.0 };
         let mut whole = ui.available_rect_before_wrap();
         if cx.fit {
             // (Room below for the horizontal bar.)
@@ -312,6 +327,28 @@ impl View {
         self.gutter(ui, ed.b, cx, Rect::from_min_max(whole.min, pos2(area.left(), whole.bottom())), cw, row, &font);
         self.paint_kept(ui, ed, cx, whole, area, row, &font, cw);
         self.numbers(ui, id, ed, Rect::from_min_max(whole.min, pos2(area.left() - cw * 0.5, whole.bottom())), row);
+        if let Some(signs) = cx.signs {
+            // (Over the numbers' own place too, by its left edge.)
+            for k in signs {
+                let y = whole.top() + (k.line as f32 + 0.5) * row - self.scroll.y;
+                let r = Rect::from_center_size(pos2(whole.left() + 3.0 + row / 2.0, y), Vec2::splat(row));
+                if y < whole.top() || y > whole.bottom() || self.stuck.iter().any(|x| x.1.contains(r.center())) {
+                    continue;
+                }
+                let b = ui.interact(r, id.with(("sign", k.line)), Sense::click_and_drag());
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &k.tip));
+                let p = ui.painter().with_clip_rect(whole.intersect(ui.clip_rect()));
+                if b.hovered() {
+                    p.rect_filled(r.shrink(1.0), 4.0, mix(c(cx.scheme.field), c(cx.scheme.text), 0.12));
+                    crate::look::state(&p, r.center(), row * 0.62, None, c(cx.scheme.weak), now);
+                } else {
+                    crate::look::state(&p, r.center(), row * 0.62, k.st, c(cx.scheme.weak), now);
+                }
+                if b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&k.tip).clicked() {
+                    self.sign = Some(k.line);
+                }
+            }
+        }
         if !cx.changes.is_empty() {
             // (Over the numbers' own place, by the text.)
             let r = Rect::from_min_max(whole.min, pos2(area.left(), whole.bottom()));
@@ -485,6 +522,16 @@ impl View {
             picks.push(egui::Shape::mesh(crate::look::rounded_rows(&rows, (cx.font * 0.32).clamp(2.0, 6.0), c(s.select))));
         }
         let same = mix(field, c(s.text), if s.dark { 0.17 } else { 0.13 });
+        for (l, text) in cx.notes.iter().filter(|n| (first..last).contains(&n.0)) {
+            let line = &lines[l - first];
+            let x = rect.left() + line.x(b.line_end(*l) - line.start, cw) + cw * 3.0;
+            let y = rect.top() + *l as f32 * row;
+            let red = crate::look::RED;
+            let g = p.layout_no_wrap(text.chars().take(200).collect(), FontId::new(font.size * 0.93, font.family.clone()), if s.dark { mix(red, Color32::WHITE, 0.3) } else { red });
+            let r = Rect::from_min_size(pos2(x, y + 1.0), vec2(g.size().x + cw * 1.6, row - 2.0));
+            p.rect_filled(r, 4.0, red.gamma_multiply(0.14));
+            p.galley(pos2(x + cw * 0.8, r.center().y - g.size().y / 2.0), g, red);
+        }
         for (l, line) in (first..last).zip(lines) {
             let y = rect.top() + l as f32 * row;
             let b = &*ed.b;

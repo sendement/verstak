@@ -414,8 +414,12 @@ impl App {
                 (Side::Files, Ic::Files, t("Файлы   Ctrl+Shift+E", "Files   Ctrl+Shift+E"), Cmd::Files),
                 (Side::Search, Ic::Search, t("Поиск по проекту   Ctrl+Shift+F", "Search the project   Ctrl+Shift+F"), Cmd::Search),
                 (Side::Git, Ic::Branch, t("Git: изменения и история   Ctrl+Shift+G", "Git: changes and history   Ctrl+Shift+G"), Cmd::Git),
+                (Side::Tests, Ic::Flask, t("Тесты   Ctrl+Shift+T", "Tests   Ctrl+Shift+T"), Cmd::Tests),
                 (Side::Django, Ic::Project, t("Проект: запуск и пакеты   Ctrl+Shift+D", "Project: running and packages   Ctrl+Shift+D"), Cmd::Django),
             ] {
+                if side == Side::Tests && self.ide.project.manage.is_none() {
+                    continue;
+                }
                 if look::icon(ui, ic, self.side == Some(side), tip).clicked() {
                     cmd = Some(c);
                 }
@@ -434,7 +438,7 @@ impl App {
         let r = look::icon(ui, Ic::File, false, t("Файл", "File"));
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(260.0);
-            for (k, list) in [&[Cmd::NewProject, Cmd::OpenFolder, Cmd::OpenFile, Cmd::QuickOpen][..], &[Cmd::NewTab, Cmd::NewNotebook], &[Cmd::Save, Cmd::SaveAs, Cmd::CloseTab]].iter().enumerate() {
+            for (k, list) in [&[Cmd::NewProject, Cmd::GitClone, Cmd::OpenFolder, Cmd::OpenFile, Cmd::QuickOpen][..], &[Cmd::NewTab, Cmd::NewNotebook], &[Cmd::Save, Cmd::SaveAs, Cmd::CloseTab]].iter().enumerate() {
                 if k > 0 {
                     ui.separator();
                 }

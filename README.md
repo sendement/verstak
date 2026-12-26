@@ -43,6 +43,7 @@ Ctrl+Shift+G, through the system's own `git`:
 - a file next to the last commit's, side by side; the same for any commit of the history
 - strips by the line numbers for what's changed (Alt+F5: the next one); a click shows what was there and brings it back
 - branches (also from the status line): new, switch, merge, delete; a merge's conflicts settled over the text by a button
+- a repository cloned by its address (a page of GitHub's will do); a project made by Verstak is then set up by one button
 - fetch, pull, push. Passwords aren't asked for or kept here: that's for git's own helpers, an SSH agent, or the terminal
 - a file restored goes to the system's trash as it was; nothing is ever pushed by force
 
@@ -52,7 +53,8 @@ Ctrl+Shift+G, through the system's own `git`:
 - Docker for work on the project, if wanted: `Dockerfile`, `compose.yaml`, PostgreSQL or MySQL in a container; the wizard says whether the system has Docker (or Podman) with Compose and what's missing; F5 runs the site in containers or in .venv
 - `requirements.txt` with exact versions; another user sets everything up with `python bootstrap.py`
 - the site run on this machine (F5) and shown in a window of its own (F6)
-- migrations, tests, any manage.py command; a place in a traceback opens on a click
+- migrations, any manage.py command; a place in a traceback opens on a click
+- tests (Ctrl+Shift+T) by files and classes, by `manage.py test` or by pytest where the project is set up for it: all, those that failed, one by the sign at its line (Ctrl+F5: the one at the caret, Ctrl+Shift+F5: the last ones again), or the last ones on every save. What went wrong is said at the line where it did, in the test and in the project's own code; the traceback and what the test printed are below
 - packages: install, upgrade, remove
 - a terminal with the venv switched on (F4)
 
@@ -70,5 +72,5 @@ Ctrl+Shift+G, through the system's own `git`:
 
 ## Plans
 
-1. A debugger; Django's tests from the editor
+1. A debugger
 2. Settings in a window (now `~/.config/verstak/settings.json`)

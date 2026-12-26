@@ -24,6 +24,7 @@ icons! {
     Restart "restart", Commands "commands", Look "look",
     Clear "clear", Plus "plus", Undo "undo",
     Branch "branch", Refresh "refresh", Push "push", Pull "pull", More "more", Compare "compare",
+    Flask "flask", Eye "eye", Clone "clone",
 }
 
 pub fn image(ic: Ic, size: f32, tint: Color32) -> egui::Image<'static> {

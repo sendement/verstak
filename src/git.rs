@@ -471,6 +471,35 @@ pub fn branch_name(s: &str) -> String {
     s.replace("..", "-").replace("@{", "-").trim_matches(['/', '-', '.']).to_string()
 }
 
+/// The repository's address, of what was pasted: a page of GitHub's or a whole
+/// command will do.
+pub fn address(s: &str) -> String {
+    let s = s.trim();
+    // (A folder's name may have spaces; `--depth 1` has a number of its own.)
+    let s = match s.strip_prefix("git clone ") {
+        Some(c) => c.split_whitespace().find(|w| w.contains(['/', ':', '\\']) && !w.starts_with('-')).unwrap_or(""),
+        None if s.starts_with('-') => "",
+        None => s,
+    };
+    let bare = ["github.com/", "gitlab.com/", "bitbucket.org/", "codeberg.org/"].iter().any(|h| s.starts_with(h));
+    let s = if bare { format!("https://{s}") } else { s.to_string() };
+    for h in ["https://github.com/", "http://github.com/"] {
+        if let Some(rest) = s.strip_prefix(h) {
+            let v: Vec<&str> = rest.split(['/', '?', '#']).filter(|p| !p.is_empty()).take(2).collect();
+            return if v.len() == 2 { format!("https://github.com/{}/{}", v[0], v[1]) } else { String::new() };
+        }
+    }
+    s
+}
+
+/// The folder git would make for it.
+pub fn folder_name(address: &str) -> String {
+    let s = address.trim_end_matches(['/', '\\']);
+    let s = s.strip_suffix("/.git").unwrap_or(s);
+    let s = s.rsplit(['/', ':', '\\']).next().unwrap_or("");
+    s.strip_suffix(".git").unwrap_or(s).to_string()
+}
+
 /// What went wrong, in words of what to do; None: git's own say it.
 pub fn advice(said: &str) -> Option<&'static str> {
     let has = |w: &[&str]| w.iter().any(|w| said.contains(w));
@@ -486,6 +515,8 @@ pub fn advice(said: &str) -> Option<&'static str> {
         t("В ветке есть коммиты, которых нет в текущей.", "The branch has commits the current one doesn't.")
     } else if has(&["Could not resolve host", "unable to access", "Connection timed out", "Connection refused", "Network is unreachable", "Could not resolve hostname"]) {
         t("Сервер недоступен: проверьте сеть и адрес.", "The server can't be reached: check the network and the address.")
+    } else if has(&["Repository not found", "does not appear to be a git repository", "not found", "does not exist"]) && has(&["fatal: "]) {
+        t("Такого репозитория нет, или он закрыт для вас. Проверьте адрес.", "There's no such repository, or it's closed to you. Check the address.")
     } else if has(&["index.lock"]) {
         t("С репозиторием работает другая программа git. Если её точно нет, удалите файл index.lock.", "Another git is at work in the repository. If there's surely none, delete the file index.lock.")
     } else if has(&["dubious ownership"]) {
@@ -778,6 +809,19 @@ mod tests {
 
     #[test]
     fn small_things() {
+        for (s, a, f) in [
+            ("https://github.com/django/django", "https://github.com/django/django", "django"),
+            (" git clone --depth 1 https://github.com/a/b.git ", "https://github.com/a/b.git", "b"),
+            ("https://github.com/a/b/tree/main/src?x=1", "https://github.com/a/b", "b"),
+            ("github.com/a/b", "https://github.com/a/b", "b"),
+            ("git@example.com:team/site.git", "git@example.com:team/site.git", "site"),
+            ("/srv/far.git/", "/srv/far.git/", "far"),
+            ("https://github.com/a", "", ""),
+            ("--upload-pack=x", "", ""),
+            ("/my sites/one", "/my sites/one", "one"),
+        ] {
+            assert_eq!((address(s).as_str(), folder_name(&address(s)).as_str()), (a, f), "{s}");
+        }
         assert_eq!(branch_name(" новая ветка: раз..два/ "), "новая-ветка--раз-два");
         assert!(private("a/.env") && private("db.sqlite3") && !private(".env.example") && !private("env.py"));
         assert_eq!((date(0), date(1_798_243_200), date(951_782_400)), ("01.01.1970".into(), "26.12.2026".into(), "29.02.2000".into()));

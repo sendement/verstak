@@ -43,6 +43,8 @@ impl Step {
 enum Msg {
     Step(usize),
     Line(String),
+    /// The last line written over (a progress in percents).
+    Over(String),
     End(bool),
 }
 
@@ -69,6 +71,53 @@ pub fn plain(s: &str) -> String {
     let re = RE.get_or_init(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|[\x00-\x08\x0b-\x1f]").unwrap());
     let s = s.trim_end_matches(['\r', '\n']);
     re.replace_all(s.rsplit('\r').next().unwrap_or(s), "").replace('\t', "    ")
+}
+
+/// What's read, by lines; `true`: the line takes the place of the last one
+/// (which ended with a lone `\r`).
+fn lines(mut r: impl BufRead, mut f: impl FnMut(&[u8], bool)) {
+    let mut line: Vec<u8> = Vec::new();
+    // (A `\r` is seen, what's after it isn't yet.)
+    let (mut cr, mut over, mut told) = (false, false, false);
+    loop {
+        let b = match r.fill_buf() {
+            Ok(b) if !b.is_empty() => b.to_vec(),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            _ => break,
+        };
+        r.consume(b.len());
+        for ch in b {
+            if cr && ch != b'\r' {
+                cr = false;
+                if ch != b'\n' && !line.is_empty() {
+                    f(&line, std::mem::replace(&mut over, true));
+                    line.clear();
+                }
+            }
+            match ch {
+                b'\r' => cr = true,
+                // (Its text has been told already.)
+                b'\n' if std::mem::take(&mut told) => over = false,
+                b'\n' => {
+                    f(&line, std::mem::take(&mut over));
+                    line.clear();
+                }
+                _ => {
+                    told = false;
+                    line.push(ch);
+                }
+            }
+        }
+        // (Percents are seen at once, not with the next ones.)
+        if cr && !line.is_empty() {
+            f(&line, std::mem::replace(&mut over, true));
+            line.clear();
+            told = true;
+        }
+    }
+    if !line.is_empty() {
+        f(&line, over);
+    }
 }
 
 /// A command as the project's programs need it.
@@ -116,13 +165,11 @@ fn run(s: &Step, tx: &Sender<Msg>, pid: &AtomicU32, stop: &AtomicBool, ctx: &egu
     let read = |r: Box<dyn Read + Send>| {
         let (tx, ctx) = (tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let mut r = BufReader::new(r);
-            let mut b = Vec::new();
-            while r.read_until(b'\n', &mut b).is_ok_and(|n| n > 0) {
-                let _ = tx.send(Msg::Line(plain(&String::from_utf8_lossy(&b))));
+            lines(BufReader::new(r), |b, over| {
+                let l = plain(&String::from_utf8_lossy(b));
+                let _ = tx.send(if over { Msg::Over(l) } else { Msg::Line(l) });
                 ctx.request_repaint();
-                b.clear();
-            }
+            });
         })
     };
     let out = [read(Box::new(child.stdout.take().unwrap())), read(Box::new(child.stderr.take().unwrap()))];
@@ -172,6 +219,10 @@ impl Job {
             match m {
                 Msg::Step(i) => self.at = i,
                 Msg::Line(l) => self.lines.push(l),
+                Msg::Over(l) => match self.lines.last_mut() {
+                    Some(x) => *x = l,
+                    None => self.lines.push(l),
+                },
                 Msg::End(ok) => {
                     self.done = Some(ok);
                     ended = true;
@@ -272,6 +323,26 @@ mod tests {
         let left = std::fs::read_to_string(format!("/proc/{child}/stat")).unwrap_or_default();
         assert!(left.is_empty() || left.contains(") Z"), "{left}");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn lines_and_lines_over_them() {
+        // By as many bytes at a time: the same is left in the end.
+        let left = |s: &str, n: usize| {
+            let mut v: Vec<String> = Vec::new();
+            lines(BufReader::with_capacity(n, s.as_bytes()), |b, over| {
+                if over {
+                    v.pop();
+                }
+                v.push(String::from_utf8_lossy(b).into_owned());
+            });
+            v
+        };
+        for n in [1, 2, 3, 5, 100] {
+            assert_eq!(left("one\r\n\r\ntwo\n\nthree", n), ["one", "", "two", "", "three"], "{n}");
+            assert_eq!(left("a\n1%\r2%\r33%\r\nb\n", n), ["a", "33%", "b"], "{n}");
+            assert_eq!(left("1%\r2%\r100%, done.\nnext\r", n), ["100%, done.", "next"], "{n}");
+        }
     }
 
     #[test]
