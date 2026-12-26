@@ -35,6 +35,11 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// Programs of our own.
+pub fn own_bin() -> PathBuf {
+    std::env::var_os("VERSTAK_BIN").map(PathBuf::from).unwrap_or_else(|| dirs::data_local_dir().unwrap_or_default().join("verstak").join("bin"))
+}
+
 /// Where programs are besides PATH. (A program started from macOS's Dock
 /// gets a bare PATH, without Homebrew's and the user's own.)
 fn more() -> Vec<PathBuf> {
@@ -45,7 +50,11 @@ fn more() -> Vec<PathBuf> {
     }
     if cfg!(windows) {
         v.extend(["ProgramFiles", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(|d| PathBuf::from(d).join("nodejs")));
+        // (winget and scoop. One started before an installation has the old PATH.)
+        v.extend(std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft/WinGet/Links")));
+        v.push(home.join("scoop/shims"));
     }
+    v.push(own_bin());
     v
 }
 
@@ -128,6 +137,37 @@ pub fn group(c: &mut Command) {
     let _ = c;
 }
 
+/// Shown in the system's file manager, picked there.
+pub fn show(p: &Path) {
+    #[cfg(windows)]
+    {
+        // (Explorer has quoting of its own: the quotes go inside the argument.)
+        let mut c = command("explorer.exe");
+        std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/select,\"{}\"", p.display()));
+        let _ = c.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    launch(Path::new("open"), &["-R".into(), p.to_string_lossy().into_owned()]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let p = p.to_path_buf();
+        std::thread::spawn(move || {
+            let item = format!("array:string:{}", url(&p));
+            let shown = command("dbus-send").args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", &item, "string:"]).stdin(Stdio::null()).output();
+            if !shown.is_ok_and(|o| o.status.success()) {
+                launch(Path::new("xdg-open"), &[p.parent().unwrap_or(&p).to_string_lossy().into_owned()]);
+            }
+        });
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn url(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let s: String = p.as_os_str().as_bytes().iter().map(|&b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("file://{s}")
+}
+
 /// Started and left to itself.
 pub fn launch(program: &Path, args: &[String]) -> bool {
     match command(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
@@ -149,6 +189,8 @@ mod tests {
         assert!(d.is_absolute() && !d.to_string_lossy().starts_with(r"\\?\"), "{d:?}");
         assert_eq!(real(Path::new("no/such")), Path::new("no/such"));
         assert_eq!(mac_keys("Файлы   Ctrl+Shift+E"), "Файлы   ⌘⇧E");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(url(Path::new("/a b/я,1.py")), "file:///a%20b/%D1%8F%2C1.py");
         assert!(find("no-such-program").is_none());
         assert!(find(if cfg!(windows) { "cmd" } else { "sh" }).is_some());
     }

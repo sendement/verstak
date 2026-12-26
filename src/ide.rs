@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use super::*;
 use crate::django::docker::{self, State, free_port};
 use crate::django::{self, Db, EXTRAS, Package, Plan, Project, Python, Release};
-use crate::proc::{Job, Step, find};
+use crate::proc::{Job, Step};
 use crate::term::Term;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -367,7 +367,7 @@ impl App {
     /// Packages changed: then requirements.txt too, when it's ours.
     fn pip(&mut self, title: &str, args: &[&str], ctx: &egui::Context) {
         let (Some(py), Some(f)) = (self.ide.project.python.clone(), self.folder.clone()) else { return };
-        let Some(uv) = find("uv") else { return self.say(django::NO_UV) };
+        let uv = django::uv::path();
         let pys = py.to_string_lossy().into_owned();
         let mut a = vec!["pip", args[0], "--python", &pys];
         a.extend(&args[1..]);
@@ -376,7 +376,7 @@ impl App {
         if django::frozen_by_us(&at) {
             steps.push(Step::make("requirements.txt", move || django::freeze(&at, &py)));
         }
-        self.task(title, steps, ctx);
+        self.task(title, django::uv::with(steps), ctx);
     }
 
     pub(super) fn server_light(&mut self, ui: &mut Ui) {
@@ -415,17 +415,13 @@ impl App {
                 ui.label(t("В этой папке нет окружения Python (.venv).", "There's no Python environment (.venv) in this folder."));
                 let req = folder.join("requirements.txt").is_file();
                 if ui.button(if req { t("Создать и поставить requirements.txt", "Make it and install requirements.txt") } else { t("Создать .venv", "Make .venv") }).clicked() {
-                    match find("uv") {
-                        None => self.say(django::NO_UV),
-                        Some(uv) => {
-                            let mut steps = vec![Step::run("venv", &folder, uv.clone(), &["venv", "--seed", ".venv"])];
-                            if req {
-                                let p = django::python_in(&folder.join(".venv"));
-                                steps.push(Step::run("pip", &folder, uv, &["pip", "install", "--python", &p.to_string_lossy(), "-r", "requirements.txt"]));
-                            }
-                            self.task("venv", steps, &ctx);
-                        }
+                    let uv = django::uv::path();
+                    let mut steps = vec![Step::run("venv", &folder, uv.clone(), &["venv", "--seed", ".venv"])];
+                    if req {
+                        let p = django::python_in(&folder.join(".venv"));
+                        steps.push(Step::run("pip", &folder, uv, &["pip", "install", "--python", &p.to_string_lossy(), "-r", "requirements.txt"]));
                     }
+                    self.task("venv", django::uv::with(steps), &ctx);
                 }
                 if ui.button(t("Новый проект Django…", "New Django project…")).clicked() {
                     cmd = Some(Cmd::NewProject);
@@ -604,7 +600,14 @@ impl App {
             }
         });
         if !self.ide.error.is_empty() {
-            ui.colored_label(RED, &self.ide.error);
+            if self.ide.error == django::NO_UV {
+                if get_uv(ui, self.ide.list_rx.is_some()) {
+                    let (f, p) = (folder.to_path_buf(), py.to_path_buf());
+                    self.ide.list_rx = aside(&ctx, move || django::uv::get().and_then(|_| django::packages(&f, &p, false)));
+                }
+            } else {
+                ui.colored_label(RED, &self.ide.error);
+            }
         }
         for p in &self.ide.packages {
             let newer = self.ide.newer.get(&p.name);
@@ -737,8 +740,8 @@ impl App {
             }
         });
         if browse {
-            let at = n.plan.parent.clone();
-            self.dialog(ctx, move || rfd::FileDialog::new().set_directory(at).pick_folder().map(Pick::Parent));
+            let d = self.chooser(Some(&n.plan.parent));
+            self.dialog(ctx, move || d.pick_folder().map(Pick::Parent));
         }
         // (While it's being made it isn't lost by a click aside.)
         close |= n.job.is_none() && !browse && self.pick.is_none() && m.should_close();
@@ -750,10 +753,20 @@ impl App {
         if n.job.as_ref().is_some_and(|j| j.done == Some(true)) {
             let d = n.plan.dir();
             self.open_folder(d.clone(), ctx);
-            self.side = Some(Side::Django);
             self.open(&d.join(if n.plan.ready { "main/models.py" } else { "config/settings.py" }));
         }
     }
+}
+
+/// There's no uv; true: to download it.
+fn get_uv(ui: &mut Ui, busy: bool) -> bool {
+    if busy {
+        ui.spinner();
+        ui.weak(t("скачивается uv…", "downloading uv…"));
+        return false;
+    }
+    let tip = t("uv находит и скачивает версии Python и ставит пакеты. Ляжет в папку Verstak, система не изменится", "uv finds and downloads Python versions and installs packages. It goes to Verstak's folder, the system stays as it is");
+    ui.button(t("Скачать установщик Python (uv, 20 МБ)", "Download the Python installer (uv, 20 MB)")).on_hover_text(tip).clicked()
 }
 
 /// Why containers can't be run; true: to look again.
@@ -776,6 +789,11 @@ fn docker_state(ui: &mut Ui, d: &State) -> bool {
 }
 
 impl New {
+    #[cfg(test)]
+    pub fn without_uv(&mut self) {
+        (self.pythons, self.pythons_rx) = (Err(django::NO_UV.into()), None);
+    }
+
     fn release(&self) -> Option<&Release> {
         let r = self.releases.as_ref().ok()?;
         if self.plan.django.is_empty() { r.first() } else { r.iter().find(|r| r.series == self.plan.django) }
@@ -832,11 +850,19 @@ impl New {
                         }
                     }
                 });
-                if self.pythons_rx.is_some() {
+                if self.pythons.as_ref().is_err_and(|e| e == django::NO_UV) {
+                    if get_uv(ui, self.pythons_rx.is_some()) {
+                        self.pythons_rx = aside(ui.ctx(), || django::uv::get().and_then(|_| django::pythons()));
+                    }
+                } else if self.pythons_rx.is_some() {
                     ui.spinner();
-                }
-                if let Err(e) = &self.pythons {
+                } else if let Err(e) = &self.pythons {
+                    // (The network may come back.)
+                    let again = ui.small_button(t("Ещё раз", "Again")).clicked();
                     ui.colored_label(RED, e);
+                    if again {
+                        self.pythons_rx = aside(ui.ctx(), || django::uv::get().and_then(|_| django::pythons()));
+                    }
                 }
                 if let Some(r) = release.as_ref().filter(|r| !p.python.is_empty() && !r.pythons.contains(&p.python)) {
                     ui.colored_label(Color32::from_rgb(230, 150, 60), format!("Django {} {} {}", r.series, t("рассчитан на", "is made for"), r.pythons.join(", ")));

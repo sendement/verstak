@@ -65,7 +65,7 @@ const N: Modifiers = Modifiers::NONE;
 type Row = (Cmd, &'static str, &'static str, &'static [(Modifiers, Key)]);
 
 pub const ALL: &[Row] = &[
-    (Cmd::QuickOpen, "Открыть файл проекта", "Open a file of the project", &[(C, Key::P)]),
+    (Cmd::QuickOpen, "Найти файл проекта по имени", "Find a project's file by name", &[(C, Key::P)]),
     (Cmd::Commands, "Палитра команд", "Command palette", &[(CS, Key::P), (N, Key::F1)]),
     (Cmd::GotoLine, "Перейти к строке", "Go to line", &[(C, Key::G)]),
     (Cmd::OpenFolder, "Открыть папку…", "Open a folder…", &[(CS, Key::O)]),

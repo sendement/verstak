@@ -4,6 +4,7 @@
 pub mod docker;
 pub mod release;
 pub mod scan;
+pub mod uv;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -356,12 +357,12 @@ impl Plan {
     }
 
     pub fn steps(&self) -> Vec<Step> {
-        self.settled().all_steps()
+        uv::with(self.settled().all_steps())
     }
 
     fn all_steps(&self) -> Vec<Step> {
         let d = self.dir();
-        let uv = find("uv").unwrap_or("uv".into());
+        let uv = uv::path();
         let py = python_in(&d.join(".venv"));
         let pys = py.to_string_lossy().into_owned();
         let p = |f: fn(&Plan) -> Result<(), String>| {
@@ -425,7 +426,7 @@ pub fn frozen_by_us(dir: &Path) -> bool {
 }
 
 pub fn freeze(dir: &Path, python: &Path) -> Result<(), String> {
-    let mut c = command(&find("uv").unwrap_or("uv".into()), dir);
+    let mut c = command(&uv::path(), dir);
     c.args(["pip", "freeze", "--python"]).arg(python);
     let list = output(c)?;
     // (What --seed put there isn't the project's.)

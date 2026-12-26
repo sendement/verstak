@@ -1733,7 +1733,7 @@ impl App {
 
     /// The programs that know the languages: to a folder of verstak's own.
     fn set_up(&mut self, ctx: &egui::Context) {
-        let Some(uv) = os::find("uv") else { return self.say(crate::django::NO_UV) };
+        let uv = crate::django::uv::path();
         let dir = tools_dir();
         let py = dir.join("py");
         let python = crate::django::python_in(&py).to_string_lossy().into_owned();
@@ -1767,7 +1767,7 @@ impl App {
         }));
         // (The steps run in the folder: it must be there before.)
         let _ = std::fs::create_dir_all(d.join("web"));
-        self.task(t("Подсказки и проверка кода", "Code hints and checks"), steps, ctx);
+        self.task(t("Подсказки и проверка кода", "Code hints and checks"), crate::django::uv::with(steps), ctx);
     }
 
     /// Once, over the text: there are hints to be had.

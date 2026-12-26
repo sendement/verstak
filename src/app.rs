@@ -195,6 +195,10 @@ pub struct App {
     next: u64,
     pub folder: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
+    /// The file last brought into view in the tree.
+    treed: Option<PathBuf>,
+    /// Knows the window that the system's dialogs belong to.
+    pub over: rfd::FileDialog,
     dirs: HashMap<PathBuf, (Instant, Vec<Entry>)>,
     side: Option<Side>,
     pub find: Find,
@@ -236,6 +240,8 @@ impl App {
             next: 1,
             folder: None,
             expanded: HashSet::new(),
+            treed: None,
+            over: rfd::FileDialog::new(),
             dirs: HashMap::new(),
             side: (!session.side_hidden).then_some(Side::Files),
             find: Find::default(),
@@ -262,6 +268,7 @@ impl App {
         if args.is_empty() || (folder.is_some() && folder == session.folder) {
             if let Some(f) = session.folder.filter(|f| f.is_dir()) {
                 a.open_folder(f, ctx);
+                a.side = a.side.filter(|_| !session.side_hidden);
             }
             a.expanded.extend(session.expanded);
             let mut saved = session.spaces;
@@ -350,7 +357,8 @@ impl App {
         self.ide.moved(&f);
         self.assist.moved();
         self.folder = Some(f);
-        self.side.get_or_insert(Side::Files);
+        self.treed = None;
+        self.side = Some(Side::Files);
     }
 
     #[cfg(test)]
@@ -369,6 +377,11 @@ impl App {
     #[cfg(test)]
     pub fn open_for_test(&mut self, f: &Path) {
         self.open_folder(f.into(), &egui::Context::default());
+    }
+
+    #[cfg(test)]
+    pub fn open_file_for_test(&mut self, f: &Path) {
+        self.open(f);
     }
 
     fn add(&mut self, path: Option<PathBuf>, t: files::Text) {
@@ -529,6 +542,15 @@ impl App {
         }
     }
 
+    /// The system's own window for choosing files, opened at the folder.
+    pub(crate) fn chooser(&self, at: Option<&Path>) -> rfd::FileDialog {
+        let d = self.over.clone();
+        match at.map(Path::to_path_buf).filter(|p| p.is_dir()).or_else(dirs::home_dir) {
+            Some(p) => d.set_directory(p),
+            None => d,
+        }
+    }
+
     fn dialog(&mut self, ctx: &egui::Context, f: impl FnOnce() -> Option<Pick> + Send + 'static) {
         if self.pick.is_some() {
             return;
@@ -544,19 +566,22 @@ impl App {
 
     fn pick_save(&mut self, id: u64, ctx: &egui::Context) {
         let Some(i) = self.pos(id) else { return };
-        let mut d = rfd::FileDialog::new();
-        if let Some(p) = self.docs[i].path.as_ref().and_then(|p| p.parent()).or(self.folder.as_deref()) {
-            d = d.set_directory(p);
-        }
-        d = d.set_file_name(if self.docs[i].path.is_some() { self.docs[i].name() } else if self.docs[i].nb.is_some() { "notebook.ipynb".into() } else { "index.html".into() });
+        let d = self.chooser(self.docs[i].path.as_ref().and_then(|p| p.parent()).or(self.folder.as_deref()));
+        let d = d.set_file_name(if self.docs[i].path.is_some() { self.docs[i].name() } else if self.docs[i].nb.is_some() { "notebook.ipynb".into() } else { "index.html".into() });
         self.dialog(ctx, move || d.save_file().map(|p| Pick::Save(id, p)));
     }
 
     fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         let dir = self.folder.clone();
         match cmd {
-            Cmd::OpenFolder => self.dialog(ctx, move || rfd::FileDialog::new().set_directory(dir.unwrap_or_default()).pick_folder().map(Pick::Folder)),
-            Cmd::OpenFile => self.dialog(ctx, move || rfd::FileDialog::new().set_directory(dir.unwrap_or_default()).pick_file().map(Pick::File)),
+            Cmd::OpenFolder => {
+                let d = self.chooser(dir.as_deref());
+                self.dialog(ctx, move || d.pick_folder().map(Pick::Folder));
+            }
+            Cmd::OpenFile => {
+                let d = self.chooser(dir.as_deref());
+                self.dialog(ctx, move || d.pick_file().map(Pick::File));
+            }
             Cmd::QuickOpen | Cmd::Commands | Cmd::GotoLine => {
                 if cmd == Cmd::QuickOpen
                     && let Some(f) = dir
@@ -674,7 +699,15 @@ impl App {
                 self.pick = None;
                 match p {
                     Pick::Folder(f) => self.open_folder(f, ctx),
-                    Pick::File(f) => _ = self.open(&f),
+                    Pick::File(f) => {
+                        // (A file of a project, and nothing's open: all of the project.)
+                        if self.folder.is_none()
+                            && let Some(d) = f.ancestors().skip(1).find(|d| d.join("manage.py").is_file())
+                        {
+                            self.open_folder(d.into(), ctx);
+                        }
+                        self.open(&f);
+                    }
                     Pick::Parent(f) => {
                         if let Some(n) = &mut self.ide.new {
                             n.plan.parent = f;
@@ -879,7 +912,7 @@ impl App {
             ui.add_space(ui.available_height() * 0.3);
             ui.label(RichText::new("Verstak").size(30.0).strong());
             ui.add_space(12.0);
-            for cmd in [Cmd::NewProject, Cmd::OpenFolder, Cmd::QuickOpen, Cmd::NewTab, Cmd::NewNotebook, Cmd::Commands] {
+            for cmd in [Cmd::NewProject, Cmd::OpenFolder, Cmd::OpenFile, Cmd::NewTab, Cmd::NewNotebook, Cmd::Commands] {
                 let r = keys::ALL.iter().find(|r| r.0 == cmd).unwrap();
                 if ui.add_sized([300.0, 28.0], egui::Button::new(keys::name(r)).shortcut_text(keys::keys(r))).clicked() {
                     self.run(cmd, &ctx);
@@ -1026,15 +1059,22 @@ impl App {
             (_, Some(f)) => {
                 let r = ui.add(egui::Label::new(RichText::new(f.file_name().unwrap_or_default().to_string_lossy()).strong()).sense(Sense::click())).on_hover_text(f.to_string_lossy());
                 r.context_menu(|ui| self.entry_menu(ui, &f, true, true));
+                // Another file is shown: the folders down to it open.
+                let here = self.docs.get(self.active).and_then(|d| d.path.clone());
+                let bring = here.is_some() && here != self.treed;
+                if bring && let Some(p) = &here && p.starts_with(&f) {
+                    self.expanded.extend(p.ancestors().skip(1).take_while(|d| *d != f).map(Path::to_path_buf));
+                }
+                self.treed = here;
                 egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    self.tree(ui, &f, 0);
+                    self.tree(ui, &f, 0, bring);
                 });
             }
         }
     }
 
-    fn tree(&mut self, ui: &mut Ui, dir: &Path, depth: usize) {
+    fn tree(&mut self, ui: &mut Ui, dir: &Path, depth: usize, bring: bool) {
         let old = self.dirs.get(dir).is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(2));
         if old {
             self.dirs.insert(dir.to_path_buf(), (Instant::now(), files::list(dir)));
@@ -1048,6 +1088,10 @@ impl App {
             let x = depth as f32 * 14.0;
             let (r, resp) = ui.allocate_exact_size(vec2((x + g.size().x + 40.0).max(ui.available_width()), 23.0), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &e.name));
+            if bring && here.as_ref() == Some(&e.path) && !(ui.clip_rect().top() <= r.top() && r.bottom() <= ui.clip_rect().bottom()) {
+                // (Not sideways: names would go out of sight.)
+                ui.scroll_to_rect(Rect::from_x_y_ranges(ui.clip_rect().x_range(), r.y_range()), Some(Align::Center));
+            }
             if ui.is_rect_visible(r) {
                 let p = ui.painter();
                 if here.as_ref() == Some(&e.path) {
@@ -1074,7 +1118,7 @@ impl App {
             }
             resp.context_menu(|ui| self.entry_menu(ui, &e.path, e.dir, false));
             if e.dir && self.expanded.contains(&e.path) {
-                self.tree(ui, &e.path, depth + 1);
+                self.tree(ui, &e.path, depth + 1, bring);
             }
         }
     }
@@ -1100,6 +1144,10 @@ impl App {
         ui.separator();
         if ui.button(t("Скопировать путь", "Copy the path")).clicked() {
             ui.ctx().copy_text(path.to_string_lossy().into_owned());
+        }
+        let text = if cfg!(windows) { t("Показать в проводнике", "Show in Explorer") } else if cfg!(target_os = "macos") { t("Показать в Finder", "Show in Finder") } else { t("Показать в файловом менеджере", "Show in the file manager") };
+        if ui.button(text).clicked() {
+            crate::os::show(path);
         }
     }
 

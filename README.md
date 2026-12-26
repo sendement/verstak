@@ -12,7 +12,7 @@ From [Releases](https://github.com/sendement/verstak/releases):
 - Windows: unpack the .zip, start `verstak.exe`
 - macOS: the .dmg, for Apple silicon and Intel. It isn't notarized: after copying it to Applications, `xattr -dr com.apple.quarantine /Applications/verstak.app`
 
-New projects need [uv](https://docs.astral.sh/uv/). Windows and macOS builds pass the tests without a window; nobody has worked in them yet, reports are welcome.
+Python itself needn't be there. New projects are made with [uv](https://docs.astral.sh/uv/); where the system has none, Verstak offers to download it (about 20 MB) into a folder of its own. Windows and macOS builds pass the tests without a window; nobody has worked in them yet, reports are welcome.
 
 ## What it does
 

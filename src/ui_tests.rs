@@ -1047,3 +1047,52 @@ fn real_code() {
     let left = std::process::Command::new("pgrep").args(["-P", &std::process::id().to_string(), "-l"]).output().unwrap();
     assert!(left.stdout.is_empty(), "{} {}", end.display(), String::from_utf8_lossy(&left.stdout));
 }
+
+/// A computer without uv: said in the wizard, with a button for it.
+#[test]
+fn offers_uv() {
+    let mut t = start("uv", "index.html");
+    t.key(C | Modifiers::SHIFT, Key::N);
+    let n = t.h.state_mut().ide.new.as_mut().unwrap();
+    n.without_uv();
+    t.h.step();
+    t.h.step();
+    t.shot("no-uv");
+    t.h.get_by_label(crate::t("Скачать установщик Python (uv, 20 МБ)", "Download the Python installer (uv, 20 MB)"));
+}
+
+/// The tree opens down to the file shown; what the user folds stays folded.
+#[test]
+fn tree_follows_the_file() {
+    let mut t = start("tree", "index.html");
+    let name = "app.ts";
+    let rows = |t: &T| t.h.query_all_by_label(name).count();
+    let was = rows(&t);
+    let f = t.dir.join("site/src/app.ts").canonicalize().unwrap();
+    t.h.state_mut().open_file_for_test(&f);
+    t.h.step();
+    t.h.step();
+    t.shot("tree");
+    // (In the tree and on its tab.)
+    assert!(rows(&t) >= was + 2, "{} {was}", rows(&t));
+    let open = rows(&t);
+    t.h.get_by_label("src").click();
+    t.h.step();
+    t.h.step();
+    t.h.step();
+    assert_eq!(rows(&t), open - 1);
+}
+
+/// With nothing open: files are chosen in the system's own window, not in
+/// the list of names.
+#[test]
+fn welcome_opens_files_by_the_system() {
+    let mut t = start("welcome", "index.html");
+    t.key(C, Key::W);
+    t.h.step();
+    t.h.step();
+    t.shot("welcome");
+    assert!(t.h.state().docs.is_empty());
+    t.h.get_by_label_contains(crate::t("Открыть файл…", "Open a file…"));
+    assert!(t.h.query_by_label_contains(crate::t("Найти файл проекта по имени", "Find a project's file by name")).is_none());
+}

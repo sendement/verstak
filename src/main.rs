@@ -38,5 +38,14 @@ fn main() -> eframe::Result {
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: false, ..Default::default() },
         ..Default::default()
     };
-    eframe::run_native("verstak", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, args)))))
+    eframe::run_native("verstak", options, Box::new(|cc| {
+        #[allow(unused_mut)]
+        let mut a = app::App::new(&cc.egui_ctx, args);
+        // (Without an owner Windows may put them behind the window.)
+        #[cfg(windows)]
+        {
+            a.over = a.over.set_parent(cc);
+        }
+        Ok(Box::new(a))
+    }))
 }

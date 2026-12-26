@@ -78,13 +78,14 @@ fn arc(pts: &mut Vec<Pos2>, c: Pos2, r: f32, a0: f32, a1: f32) {
     }
 }
 
-/// The sheet's outline, running up round the chosen tab.
+/// The sheet's outline, running up round the chosen tab. (Never a step back,
+/// be it half a pixel: the line would grow a spike there.)
 fn outline(sheet: Rect, tab: Option<Rect>) -> Vec<Pos2> {
     let (l, top, r, b) = (sheet.left(), sheet.top(), sheet.right(), sheet.bottom());
     let mut p = Vec::new();
     arc(&mut p, Pos2::new(l + SHEET_R, top + SHEET_R), SHEET_R, 180.0, 270.0);
     if let Some(tb) = tab {
-        let (a, z, y) = (tb.left(), tb.right(), tb.top());
+        let (a, z, y) = (tb.left().max(l + SHEET_R + FILLET), tb.right().min(r - SHEET_R - FILLET), tb.top());
         arc(&mut p, Pos2::new(a - FILLET, top - FILLET), FILLET, 90.0, 0.0);
         arc(&mut p, Pos2::new(a + TAB_R, y + TAB_R), TAB_R, 180.0, 270.0);
         arc(&mut p, Pos2::new(z - TAB_R, y + TAB_R), TAB_R, 270.0, 360.0);
@@ -93,6 +94,8 @@ fn outline(sheet: Rect, tab: Option<Rect>) -> Vec<Pos2> {
     arc(&mut p, Pos2::new(r - SHEET_R, top + SHEET_R), SHEET_R, 270.0, 360.0);
     arc(&mut p, Pos2::new(r - SHEET_R, b - SHEET_R), SHEET_R, 0.0, 90.0);
     arc(&mut p, Pos2::new(l + SHEET_R, b - SHEET_R), SHEET_R, 90.0, 180.0);
+    // (Where one curve goes right into another.)
+    p.dedup_by(|a, b| a.distance(*b) < 0.01);
     p
 }
 
@@ -113,17 +116,26 @@ fn foot(p: &egui::Painter, corner: Pos2, at: Pos2, a0: f32, a1: f32, color: Colo
 
 /// The sheet, and the chosen tab growing out of it.
 pub fn sheet(p: &egui::Painter, sheet: Rect, tab: Option<Rect>, fill: Color32, edge: Color32) {
-    let tab = tab.map(|r| Rect::from_min_max(r.min, Pos2::new(r.max.x, sheet.top() + 1.0)));
+    // (On whole pixels, the line along their middles: or it's drawn over two,
+    // paler and thicker.)
+    let px = p.pixels_per_point();
+    let snap = |v: f32| (v * px).round() / px;
+    let snapped = |r: Rect| Rect::from_min_max(Pos2::new(snap(r.min.x), snap(r.min.y)), Pos2::new(snap(r.max.x), snap(r.max.y)));
+    let wide = px.round().max(1.0) / px;
+    let sheet = snapped(sheet);
+    let line = sheet.shrink(wide / 2.0);
+    let tab = tab.map(|r| snapped(Rect::from_min_max(r.min, Pos2::new(r.max.x, sheet.top()))));
     p.rect_filled(sheet, SHEET_R, fill);
-    if let Some(tb) = tab {
-        p.rect_filled(tb, egui::CornerRadius { nw: TAB_R as u8, ne: TAB_R as u8, sw: 0, se: 0 }, fill);
-        let top = sheet.top();
-        foot(p, Pos2::new(tb.left(), top), Pos2::new(tb.left() - FILLET, top - FILLET), 90.0, 0.0, fill);
-        foot(p, Pos2::new(tb.right(), top), Pos2::new(tb.right() + FILLET, top - FILLET), 180.0, 90.0, fill);
-    }
+    let tab = tab.map(|tb| {
+        p.rect_filled(Rect::from_min_max(tb.min, Pos2::new(tb.right(), sheet.top() + 1.0)), egui::CornerRadius { nw: TAB_R as u8, ne: TAB_R as u8, sw: 0, se: 0 }, fill);
+        let (a, z, top) = (tb.left() + wide / 2.0, tb.right() - wide / 2.0, line.top());
+        foot(p, Pos2::new(a, top), Pos2::new(a - FILLET, top - FILLET), 90.0, 0.0, fill);
+        foot(p, Pos2::new(z, top), Pos2::new(z + FILLET, top - FILLET), 180.0, 90.0, fill);
+        Rect::from_min_max(Pos2::new(a, tb.top() + wide / 2.0), Pos2::new(z, top))
+    });
     // (Twice, so the thin rounded corners hold the colour.)
     for _ in 0..2 {
-        p.add(egui::Shape::closed_line(outline(sheet.shrink(0.5), tab), Stroke::new(1.0, edge)));
+        p.add(egui::Shape::closed_line(outline(line, tab), Stroke::new(wide, edge)));
     }
 }
 
@@ -260,6 +272,22 @@ pub fn without_lines<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui, std::sync::Arc<egui
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn outline_has_no_spikes() {
+        let sheet = Rect::from_min_max(Pos2::new(270.5, 38.5), Pos2::new(1193.5, 727.5));
+        for left in [280.0, 284.0, 284.5, 285.0, 400.3] {
+            for right in [500.0, 1179.5, 1185.0] {
+                let p = outline(sheet, Some(Rect::from_min_max(Pos2::new(left, 6.5), Pos2::new(right, 38.5))));
+                for k in 0..p.len() {
+                    let (a, b, c) = (p[k], p[(k + 1) % p.len()], p[(k + 2) % p.len()]);
+                    assert!((b - a).normalized().dot((c - b).normalized()) > 0.5, "{left} {right}: {a} {b} {c}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn widths_fit() {
         assert_eq!(super::cap(&[50.0, 60.0], 120.0, 20.0), None);

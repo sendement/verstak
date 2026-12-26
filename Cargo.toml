@@ -38,6 +38,8 @@ idna = "1"
 similar = "2"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
