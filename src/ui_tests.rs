@@ -337,6 +337,10 @@ fn an_old_session_opens() {
     std::fs::write(t.dir.join("config/session.json"), serde_json::json!({"folder": t.dir.join("site"), "open": [[t.dir.join("site/index.html"), 5], [f, 3]], "active": 1, "expanded": [], "side_hidden": false}).to_string()).unwrap();
     let a = App::new(&egui::Context::default(), vec![]);
     assert_eq!((a.spaces.len(), a.docs.len(), a.active, a.docs[1].b.caret().head), (1, 2, 1, 3));
+    // The side panel put away stays so.
+    assert!(a.side_shown());
+    std::fs::write(t.dir.join("config/session.json"), serde_json::json!({"folder": t.dir.join("site"), "open": [], "active": 0, "expanded": [], "side_hidden": true}).to_string()).unwrap();
+    assert!(!App::new(&egui::Context::default(), vec![]).side_shown());
 }
 
 /// A notebook run by the system's Python.

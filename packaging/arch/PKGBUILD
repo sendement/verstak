@@ -1,6 +1,6 @@
 # Maintainer: Sendem <18467008+sendement@users.noreply.github.com>
 pkgname=verstak
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="IDE for web development with Django"
 arch=('x86_64')
@@ -30,7 +30,7 @@ makedepends=('cargo')
 # Rust links with lld here; GCC LTO objects from C build scripts break that.
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('72a575dd96b47e582471baeee91ea174e5ed44da36490ded6b30c4e1199c469d')
+sha256sums=('a9ba803eeff3fbc1b2a21ccc1af661172566fee7b59685edf2f345ab15942b63')
 
 prepare() {
   cd "$pkgname-$pkgver"

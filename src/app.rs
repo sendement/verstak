@@ -365,6 +365,10 @@ impl App {
     }
 
     #[cfg(test)]
+    pub fn side_shown(&self) -> bool {
+        self.side.is_some()
+    }
+    #[cfg(test)]
     pub fn leave(&mut self) {
         self.save_session();
     }
