@@ -14,6 +14,7 @@ enum Op {
     Fold(usize),
     Focus(usize),
     Open(PathBuf, usize),
+    Chosen(usize, crate::menu::Chosen),
 }
 
 /// An output taller than this scrolls.
@@ -134,6 +135,7 @@ impl App {
         let lift = Id::new(("nb-lift", doc));
         let lifted: Option<u64> = ctx.data(|d| d.get_temp(lift));
         let next = &mut self.next;
+        let known = self.assist.knows(crate::syntax::Lang::Python);
         egui::ScrollArea::vertical().id_salt(("notebook", doc)).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
             let mut tops = Vec::new();
@@ -157,7 +159,7 @@ impl App {
                         if grip.drag_started() {
                             ctx.data_mut(|d| d.insert_temp(lift, cell.key));
                         }
-                        body(ui, cell, i, s, font, next, &mut ops);
+                        body(ui, cell, i, s, font, next, known, &mut ops);
                     });
                 });
                 cell.high = r.response.rect.height();
@@ -165,6 +167,11 @@ impl App {
                     ui.scroll_to_rect(r.response.rect.with_max_y(r.response.rect.bottom().min(r.response.rect.top() + ui.clip_rect().height() * 0.8)), None);
                 }
                 tops.push((top, r.response.rect.bottom()));
+            }
+            // The wheel turned while picking in a cell, or the pointer held past
+            // the edge.
+            if let Some(d) = ctx.data_mut(|m| m.remove_temp::<f32>(crate::view::outer_wheel())) {
+                ui.scroll_with_delta_animation(vec2(0.0, d), egui::style::ScrollAnimation::none());
             }
             // A cell carried by its grip: a line where it would go.
             if let Some(from) = lifted.and_then(|k| n.cells.iter().position(|c| c.key == k)) {
@@ -228,6 +235,10 @@ impl App {
                 Op::Focus(i) => {
                     n.focus = i;
                     self.refocus = true;
+                }
+                Op::Chosen(i, w) => {
+                    n.focus = i;
+                    self.chosen(Some(w), &ctx);
                 }
                 Op::Open(p, l) => self.open_at(&p, l.saturating_sub(1), 0, 0),
             }
@@ -413,7 +424,8 @@ fn quick(ms: f64) -> String {
     if ms < 1.0 { t("< 1 мс", "< 1 ms").into() } else { took(ms as f32) }
 }
 
-fn body(ui: &mut Ui, cell: &mut Cell, i: usize, s: &'static Scheme, font: f32, next: &mut u64, ops: &mut Vec<Op>) {
+#[allow(clippy::too_many_arguments)]
+fn body(ui: &mut Ui, cell: &mut Cell, i: usize, s: &'static Scheme, font: f32, next: &mut u64, known: bool, ops: &mut Vec<Op>) {
     let ctx = ui.ctx().clone();
     let text_id = cell.text_id();
     if cell.folded() && !cell.view.reveal {
@@ -441,9 +453,15 @@ fn body(ui: &mut Ui, cell: &mut Cell, i: usize, s: &'static Scheme, font: f32, n
             cell.md_edit = false;
         }
         let unit = "    ";
+        let kind = cell.kind;
         let Cell { b, s: syntax, view, find, .. } = &mut *cell;
         let cx = Cx { scheme: s, font, unit, tab: 4, find, marks: &[], fit: true };
-        view.show(ui, text_id, &mut Ed { b, s: syntax, unit }, &cx);
+        let r = view.show(ui, text_id, &mut Ed { b, s: syntax, unit }, &cx);
+        let code = kind == Kind::Code;
+        let what = crate::menu::What { lang: syntax.lang, known: known && code, file: false, cell: kind != Kind::Text };
+        if let Some(w) = crate::menu::text(&r, b, view, what) {
+            ops.push(Op::Chosen(i, w));
+        }
     }
     if cell.kind != Kind::Code {
         cell.shown.get_or_insert_default();

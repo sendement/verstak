@@ -122,6 +122,8 @@ pub const ALL: &[Row] = &[
     (Cmd::Act(Act::CaretUp), "Курсоры: добавить строкой выше", "Carets: add a line up", &[(CA, Key::ArrowUp)]),
     (Cmd::Act(Act::CaretDown), "Курсоры: добавить строкой ниже", "Carets: add a line down", &[(CA, Key::ArrowDown)]),
     (Cmd::Act(Act::Grow), "Расширить выделение по смыслу", "Grow the selection by meaning", &[(AS, Key::ArrowRight)]),
+    (Cmd::Act(Act::Upper), "ВЕРХНИЙ РЕГИСТР", "UPPER CASE", &[]),
+    (Cmd::Act(Act::Lower), "нижний регистр", "lower case", &[]),
     (Cmd::Act(Act::Indent), "Сдвинуть строки вправо", "Indent the lines", &[(C, Key::CloseBracket)]),
     (Cmd::Act(Act::Outdent), "Сдвинуть строки влево", "Outdent the lines", &[(C, Key::OpenBracket)]),
 ];
@@ -131,7 +133,9 @@ pub fn name(r: &Row) -> &'static str {
 }
 
 pub fn keys(r: &Row) -> String {
-    r.3.first().map(|(m, k)| KeyboardShortcut::new(*m, *k).format(if cfg!(target_os = "macos") { &egui::ModifierNames::SYMBOLS } else { &egui::ModifierNames::NAMES }, cfg!(target_os = "macos"))).unwrap_or_default()
+    let s = r.3.first().map(|(m, k)| KeyboardShortcut::new(*m, *k).format(if cfg!(target_os = "macos") { &egui::ModifierNames::SYMBOLS } else { &egui::ModifierNames::NAMES }, cfg!(target_os = "macos"))).unwrap_or_default();
+    // (Signs as they're on the keys.)
+    [("Slash", "/"), ("CloseBracket", "]"), ("OpenBracket", "["), ("Backtick", "`"), ("Plus", "+"), ("Minus", "-")].iter().fold(s, |s, (name, sign)| s.strip_suffix(name).map(|p| format!("{p}{sign}")).unwrap_or(s))
 }
 
 #[derive(Clone, Copy, PartialEq)]

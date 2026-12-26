@@ -137,6 +137,11 @@ pub fn group(c: &mut Command) {
     let _ = c;
 }
 
+pub fn show_name() -> &'static str {
+    use crate::t;
+    if cfg!(windows) { t("Показать в проводнике", "Show in Explorer") } else if cfg!(target_os = "macos") { t("Показать в Finder", "Show in Finder") } else { t("Показать в файловом менеджере", "Show in the file manager") }
+}
+
 /// Shown in the system's file manager, picked there.
 pub fn show(p: &Path) {
     #[cfg(windows)]

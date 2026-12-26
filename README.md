@@ -12,7 +12,7 @@ From [Releases](https://github.com/sendement/verstak/releases):
 - Windows: unpack the .zip, start `verstak.exe`
 - macOS: the .dmg, for Apple silicon and Intel. It isn't notarized: after copying it to Applications, `xattr -dr com.apple.quarantine /Applications/verstak.app`
 
-Python itself needn't be there. New projects are made with [uv](https://docs.astral.sh/uv/); where the system has none, Verstak offers to download it (about 20 MB) into a folder of its own. Windows and macOS builds pass the tests without a window; nobody has worked in them yet, reports are welcome.
+Python itself needn't be there. New projects are made with [uv](https://docs.astral.sh/uv/); where the system has none, Verstak offers to download it (about 20 MB) into a folder of its own. The Windows build has been tried a little, the macOS one only passes the tests without a window: reports are welcome.
 
 ## What it does
 
@@ -21,6 +21,8 @@ Python itself needn't be there. New projects are made with [uv](https://docs.ast
 - CSS colours underlined with themselves
 - files of the project, quick open (Ctrl+P), commands (Ctrl+Shift+P), find and replace, search through the project
 - workspaces: coloured tabs over the sheet, each with files of its own in the row below; drag them, double-click for a name and a colour (Ctrl+Alt+PgUp / PgDn); all comes back on the next start
+- the first lines of the class, function or tag you're in stay on top while scrolling; the wheel works while selecting; Alt and the mouse select columns, line numbers select lines, selected text can be dragged
+- a menu on the right click; the word at the caret lit wherever it is, with marks by the scroll bar
 - files changed on the disk are noticed
 - hints while typing (Ctrl+Space by hand), problems underlined (F8: the next one), what a thing is under the pointer
 - go to the definition (F12, Ctrl+click) and back (Ctrl+Alt+←), uses (Shift+F12), rename everywhere (F2), fixes (Alt+Enter), format (Alt+Shift+F, or on every save)

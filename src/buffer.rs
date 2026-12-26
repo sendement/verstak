@@ -247,6 +247,13 @@ impl Buffer {
         self.keep_after();
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(s) = self.undo.pop() else { return false };
         for c in s.changes.iter().rev() {

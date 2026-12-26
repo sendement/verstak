@@ -265,6 +265,29 @@ impl Syntax {
         }
     }
 
+    /// What the place is in, over more than a line: (first line, last line),
+    /// the outermost first, one for a first line.
+    pub fn scopes(&self, byte: usize) -> Vec<(usize, usize)> {
+        let mut v = Vec::new();
+        let Some(first) = self.layers.first() else { return v };
+        let inner = self.layer_at(byte).filter(|l| !std::ptr::eq(*l, first));
+        for l in [Some(first), inner].into_iter().flatten() {
+            let mut n = l.tree.root_node().descendant_for_byte_range(byte, byte);
+            while let Some(x) = n {
+                let (a, z) = (x.start_position().row, x.end_position());
+                // (Up to a line's start: that line isn't its.)
+                let z = if z.column == 0 { z.row.saturating_sub(1) } else { z.row };
+                if z > a && scope(x) {
+                    v.push((a, z));
+                }
+                n = x.parent();
+            }
+        }
+        v.sort_by_key(|s| (s.0, std::cmp::Reverse(s.1)));
+        v.dedup_by_key(|s| s.0);
+        v
+    }
+
     /// The bracket that pairs with the one at the byte.
     pub fn pair(&self, byte: usize) -> Option<usize> {
         let l = self.layer_at(byte)?;
@@ -286,6 +309,17 @@ impl Syntax {
         let mut kids = p.children(&mut c).filter(|k| k.kind() == other && !k.is_missing());
         let k = if open { kids.find(|k| k.start_byte() > byte) } else { kids.take_while(|k| k.start_byte() < byte).last() };
         k.map(|k| k.start_byte())
+    }
+}
+
+/// Worth keeping its first line in sight.
+fn scope(n: Node) -> bool {
+    match n.kind() {
+        "class_definition" | "function_definition" | "function_declaration" | "generator_function_declaration" | "class_declaration" | "abstract_class_declaration" | "interface_declaration" | "enum_declaration" | "method_definition" | "arrow_function" | "function_expression" | "rule_set" | "pair" | "switch_case" | "case_clause" | "script_element" | "style_element" => true,
+        // (The page itself says nothing.)
+        "element" => n.parent().and_then(|p| p.parent()).is_some_and(|p| p.parent().is_some()),
+        "else_clause" | "except_clause" | "finally_clause" | "elif_clause" => false,
+        k => ["if_", "for_", "while_", "with_", "try_", "match_", "switch_", "do_", "media_", "supports_", "keyframes_"].iter().any(|s| k.starts_with(s)) && k.ends_with("_statement"),
     }
 }
 
@@ -331,6 +365,19 @@ mod tests {
     fn at(lang: Lang, src: &str, what: &str) -> Tok {
         let rope = Rope::from_str(src);
         Syntax::new(lang, &rope).colours(&rope, 0..src.len())[src.find(what).unwrap()]
+    }
+
+    #[test]
+    fn scopes_by_language() {
+        let at = |lang: Lang, text: &str, what: &str| {
+            let r = Rope::from_str(text);
+            Syntax::new(lang, &r).scopes(text.find(what).unwrap())
+        };
+        assert_eq!(at(Lang::Python, "class A:\n    @x\n    def f(self):\n        if a:\n            pass\n\n    b = 1\n", "pass"), [(0, 6), (2, 4), (3, 4)]);
+        assert_eq!(at(Lang::Js, "function f() {\n  g(() => {\n    x;\n  });\n}\n", "x"), [(0, 4), (1, 3)]);
+        assert_eq!(at(Lang::Css, "@media print {\n  a {\n    b: c;\n  }\n}\n", "b:"), [(0, 4), (1, 3)]);
+        let page = "<html>\n<body>\n<div>\n<script>\nfunction f() {\n  x;\n}\n</script>\n</div>\n</body>\n</html>\n";
+        assert_eq!(at(Lang::Html, page, "x;"), [(2, 8), (3, 7), (4, 6)]);
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod keys;
 mod look;
 mod lsp;
 mod markdown;
+mod menu;
 mod notebook;
 mod os;
 mod proc;

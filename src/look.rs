@@ -139,6 +139,105 @@ pub fn sheet(p: &egui::Painter, sheet: Rect, tab: Option<Rect>, fill: Color32, e
     }
 }
 
+/// Rows stacked into one shape: its outer corners rounded, and where a
+/// row sticks out past the next, the inner corner filled round too.
+pub fn rounded_rows(rows: &[Rect], radius: f32, color: Color32) -> egui::Mesh {
+    use std::f32::consts::FRAC_PI_2;
+    const STEPS: usize = 6;
+    let mut mesh = egui::Mesh::default();
+    // A fan from `c` through `pts`.
+    let fan = |mesh: &mut egui::Mesh, c: Pos2, pts: &[Pos2], closed: bool| {
+        let i0 = mesh.vertices.len() as u32;
+        mesh.colored_vertex(c, color);
+        for p in pts {
+            mesh.colored_vertex(*p, color);
+        }
+        let n = pts.len() as u32;
+        for k in 0..n {
+            if k + 1 == n && !closed {
+                break;
+            }
+            mesh.add_triangle(i0, i0 + 1 + k, i0 + 1 + (k + 1) % n);
+        }
+    };
+    // Touching and overlapping: the same shape.
+    let joined = |a: &Rect, b: &Rect| (a.bottom() - b.top()).abs() < 1.0 && a.right() > b.left() + 0.5 && a.left() < b.right() - 0.5;
+    for (i, r) in rows.iter().enumerate() {
+        let up = i.checked_sub(1).map(|j| rows[j]).filter(|u| joined(u, r));
+        let down = rows.get(i + 1).copied().filter(|d| joined(r, d));
+        let h = r.height();
+        let lim = |d: f32| radius.min(h / 2.0).min(r.width() / 2.0).min(d / 2.0);
+        // Outer radius of a corner, given the neighbour's edge there
+        // (None: no neighbour) and on which side being further out rounds it.
+        let outer = |n: Option<f32>, mine: f32, out_is_less: bool| match n {
+            None => lim(f32::INFINITY),
+            Some(x) if (out_is_less && x > mine + 0.5) || (!out_is_less && x < mine - 0.5) => lim((x - mine).abs()),
+            _ => 0.0,
+        };
+        let nw = outer(up.map(|u| u.left()), r.left(), true);
+        let ne = outer(up.map(|u| u.right()), r.right(), false);
+        let sw = outer(down.map(|d| d.left()), r.left(), true);
+        let se = outer(down.map(|d| d.right()), r.right(), false);
+        // The row: a convex outline, clockwise.
+        let mut pts: Vec<Pos2> = Vec::new();
+        let mut corner = |c: Pos2, ix: f32, iy: f32, rr: f32, rev: bool| {
+            if rr <= 0.1 {
+                pts.push(c);
+                return;
+            }
+            let center = c + vec2(ix * rr, iy * rr);
+            let mut arc: Vec<Pos2> = (0..=STEPS)
+                .map(|k| {
+                    let f = k as f32 / STEPS as f32 * FRAC_PI_2;
+                    center + vec2(-ix * f.cos(), -iy * f.sin()) * rr
+                })
+                .collect();
+            if rev {
+                arc.reverse();
+            }
+            pts.extend(arc);
+        };
+        corner(r.left_top(), 1.0, 1.0, nw, false);
+        corner(r.right_top(), -1.0, 1.0, ne, true);
+        corner(r.right_bottom(), -1.0, -1.0, se, false);
+        corner(r.left_bottom(), 1.0, -1.0, sw, true);
+        fan(&mut mesh, r.center(), &pts, true);
+        // Inner corners: where the neighbour sticks out past this row, the
+        // angle between them filled round.
+        let mut inner = |c: Pos2, dx: f32, dy: f32, d: f32| {
+            let rr = lim(d);
+            if rr <= 0.1 {
+                return;
+            }
+            let center = c + vec2(dx * rr, dy * rr);
+            let arc: Vec<Pos2> = (0..=STEPS)
+                .map(|k| {
+                    let f = k as f32 / STEPS as f32 * FRAC_PI_2;
+                    center + vec2(-dx * f.sin(), -dy * f.cos()) * rr
+                })
+                .collect();
+            fan(&mut mesh, c, &arc, false);
+        };
+        if let Some(u) = up {
+            if u.left() < r.left() - 0.5 {
+                inner(r.left_top(), -1.0, 1.0, r.left() - u.left());
+            }
+            if u.right() > r.right() + 0.5 {
+                inner(r.right_top(), 1.0, 1.0, u.right() - r.right());
+            }
+        }
+        if let Some(d) = down {
+            if d.left() < r.left() - 0.5 {
+                inner(r.left_bottom(), -1.0, -1.0, r.left() - d.left());
+            }
+            if d.right() > r.right() + 0.5 {
+                inner(r.right_bottom(), 1.0, -1.0, d.right() - r.right());
+            }
+        }
+    }
+    mesh
+}
+
 /// How wide each may be at most for all to fit (None: as they are).
 pub fn cap(wide: &[f32], room: f32, least: f32) -> Option<f32> {
     if wide.iter().sum::<f32>() <= room {

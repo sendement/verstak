@@ -801,6 +801,9 @@ fn real_new_project() {
     t.h.step();
     t.h.step();
     assert!(t.body().contains("class Article"));
+    // (The files are shown first; running and packages are a panel away.)
+    t.h.get_by_label("manage.py");
+    t.key(C | Modifiers::SHIFT, Key::D);
     t.wait_long(|h| !h.state().ide.packages.is_empty());
     // The site answers.
     t.h.state_mut().ide.no_window();
@@ -1095,4 +1098,226 @@ fn welcome_opens_files_by_the_system() {
     assert!(t.h.state().docs.is_empty());
     t.h.get_by_label_contains(crate::t("Открыть файл…", "Open a file…"));
     assert!(t.h.query_by_label_contains(crate::t("Найти файл проекта по имени", "Find a project's file by name")).is_none());
+}
+
+const LONG_PY: &str = "class Shop:\n    def first(self):\n        return 1\n\n    def second(self, value):\n";
+
+fn long_py(t: &mut T) -> PathBuf {
+    let f = t.dir.join("site/long.py");
+    let body: String = (0..200).map(|i| format!("        value = value + {i}\n")).collect();
+    std::fs::write(&f, format!("{LONG_PY}{body}\n\nafter = 1\n")).unwrap();
+    t.h.state_mut().open_file_for_test(&f.canonicalize().unwrap());
+    for _ in 0..4 {
+        t.h.step();
+    }
+    f
+}
+
+impl T {
+    fn button(&mut self, pos: egui::Pos2, button: egui::PointerButton, pressed: bool, modifiers: Modifiers) {
+        self.h.input_mut().events.push(Event::ModifiersChanged(modifiers));
+        self.event(Event::PointerMoved(pos));
+        self.event(Event::PointerButton { pos, button, pressed, modifiers });
+    }
+    fn wheel(&mut self, y: f32, modifiers: Modifiers) {
+        self.h.input_mut().events.push(Event::ModifiersChanged(modifiers));
+        self.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, y), phase: egui::TouchPhase::Move, modifiers });
+        for _ in 0..30 {
+            self.h.step();
+        }
+    }
+    fn picked(&self) -> String {
+        let b = &self.h.state().docs[self.h.state().active].b;
+        b.slice(b.caret().range())
+    }
+    fn caret_at(&mut self, at: usize) {
+        let a = self.h.state_mut();
+        let k = a.active;
+        a.docs[k].b.set_caret(crate::buffer::Caret::at(at));
+        a.docs[k].view.reveal = true;
+        for _ in 0..3 {
+            self.h.step();
+        }
+    }
+    /// Where a place of the text is on the screen (by putting the caret there).
+    fn at(&mut self, at: usize) -> egui::Pos2 {
+        self.caret_at(at);
+        let a = self.h.state();
+        a.docs[a.active].view.caret_at.unwrap().center()
+    }
+}
+
+const LEFT: egui::PointerButton = egui::PointerButton::Primary;
+
+#[test]
+fn wheel_while_picking_and_lines_on_top() {
+    let mut t = start("wheel", "index.html");
+    long_py(&mut t);
+    let from = t.at(0);
+    t.button(from, LEFT, true, NO);
+    t.event(Event::PointerMoved(from + egui::vec2(60.0, 200.0)));
+    t.h.step();
+    let n = t.picked().lines().count();
+    assert!((5..40).contains(&n), "{n}");
+    // The button's held: the wheel goes on, and so does the pick.
+    t.wheel(-10.0, NO);
+    let more = t.picked().lines().count();
+    assert!(more > n + 8, "{n} {more}");
+    let end = from + egui::vec2(60.0, 200.0);
+    t.button(end, LEFT, false, NO);
+    t.shot("picked-by-wheel");
+    // What the top line is in stays: the class and its method.
+    assert_eq!(t.h.state().docs[1].view.kept(), [0, 4]);
+    // Held past the lower edge: it comes by itself.
+    t.button(end, LEFT, true, NO);
+    t.event(Event::PointerMoved(egui::pos2(end.x, 749.0)));
+    for _ in 0..40 {
+        t.h.step();
+    }
+    let by_edge = t.picked().lines().count();
+    assert!(by_edge > 28, "{by_edge}");
+    t.button(egui::pos2(end.x, 749.0), LEFT, false, NO);
+    // A click on a line on top goes to it.
+    let r = t.h.state().docs[1].view.kept_at(1);
+    t.button(r, LEFT, true, NO);
+    t.button(r, LEFT, false, NO);
+    let b = &t.h.state().docs[1].b;
+    assert_eq!(b.line_of(b.caret().head), 4);
+    // Ctrl and the wheel: the font.
+    let was = t.h.state().settings.font;
+    t.event(Event::PointerMoved(end));
+    t.wheel(3.0, C);
+    assert!(t.h.state().settings.font > was);
+}
+
+#[test]
+fn picks_columns_carries_and_numbers() {
+    let mut t = start("picks", "index.html");
+    let f = t.dir.join("site/a.txt");
+    std::fs::write(&f, "one two\nsix ten\nab\nred sky\n").unwrap();
+    t.h.state_mut().open_file_for_test(&f.canonicalize().unwrap());
+    t.h.step();
+    // Alt: columns, the short line left out.
+    let (a, z) = (t.at(4), t.at(19 + 7));
+    t.button(a, LEFT, true, Modifiers::ALT);
+    t.event(Event::PointerMoved(a + (z - a) / 2.0));
+    t.event(Event::PointerMoved(z));
+    t.h.step();
+    t.button(z, LEFT, false, Modifiers::ALT);
+    t.event(Event::ModifiersChanged(NO));
+    t.shot("columns");
+    let b = &t.h.state().docs[1].b;
+    let v: Vec<String> = b.carets.iter().map(|c| b.slice(c.range())).collect();
+    assert_eq!(v, ["two", "ten", "sky"]);
+    t.text("X");
+    assert_eq!(t.body(), "one X\nsix X\nab\nred X\n");
+    t.key(C, Key::Z);
+    assert_eq!(t.body(), "one two\nsix ten\nab\nred sky\n");
+    // A word carried to another line; a click on it is only a caret.
+    let (word, to) = (t.at(1), t.at(16));
+    for pressed in [true, false, true, false] {
+        t.button(word, LEFT, pressed, NO);
+    }
+    assert_eq!(t.picked(), "one");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for _ in 0..40 {
+        t.h.step();
+    }
+    t.button(word, LEFT, true, NO);
+    t.event(Event::PointerMoved(word + (to - word) / 2.0));
+    t.event(Event::PointerMoved(to));
+    t.h.step();
+    t.shot("carried");
+    t.button(to, LEFT, false, NO);
+    t.h.step();
+    assert_eq!(t.body(), " two\nsix ten\noneab\nred sky\n");
+    assert_eq!(t.picked(), "one");
+    // The numbers pick lines.
+    let y = t.at(1);
+    let x = t.h.state().docs[1].view.numbers_x();
+    t.button(egui::pos2(x, y.y), LEFT, true, NO);
+    assert_eq!(t.picked(), " two\n");
+    let y = y.y + 25.0;
+    t.event(Event::PointerMoved(egui::pos2(x, y)));
+    t.h.step();
+    t.button(egui::pos2(x, y), LEFT, false, NO);
+    assert_eq!(t.picked(), " two\nsix ten\n");
+}
+
+#[test]
+fn text_menu() {
+    let mut t = start("menu", "index.html");
+    let f = long_py(&mut t);
+    // On a word: the caret comes; its other places are lit.
+    let at = t.at(LONG_PY.find("value").unwrap() + 2);
+    t.button(at, egui::PointerButton::Secondary, true, NO);
+    t.button(at, egui::PointerButton::Secondary, false, NO);
+    t.h.step();
+    t.h.step();
+    t.shot("text-menu");
+    t.h.get_by_label_contains(crate::t("Перейти к определению", "Go to the definition"));
+    t.h.get_by_label_contains(crate::t("Выделить всё", "Select all")).click();
+    t.h.step();
+    t.h.step();
+    assert_eq!(t.picked(), t.body());
+    assert!(t.body().len() > 1000 && f.is_file());
+    // Cut, inside what's picked: it stays picked.
+    t.caret_at(6);
+    let at = t.at(6);
+    for pressed in [true, false, true, false] {
+        t.button(at, LEFT, pressed, NO);
+    }
+    assert_eq!(t.picked(), "Shop");
+    let within = at + egui::vec2(12.0, 0.0);
+    t.button(within, egui::PointerButton::Secondary, true, NO);
+    t.button(within, egui::PointerButton::Secondary, false, NO);
+    t.h.step();
+    assert_eq!(t.picked(), "Shop");
+    t.h.get_by_label_contains(crate::t("Вырезать", "Cut")).click();
+    for _ in 0..3 {
+        t.h.step();
+    }
+    assert!(t.body().starts_with("class :"), "{}", &t.body()[..20]);
+    // A resting caret: the word's places.
+    t.caret_at(t.body().find("value").unwrap() + 1);
+    for _ in 0..60 {
+        t.h.step();
+    }
+    t.shot("same-words");
+    assert_eq!(t.h.state().docs[1].view.same_count(), 401);
+}
+
+/// A cell gives the wheel to the notebook while it's picked in.
+#[test]
+fn cells_menu_and_wheel() {
+    let mut t = start("cells", "index.html");
+    let f = t.dir.join("site/n.ipynb");
+    let lines: Vec<String> = (0..80).map(|i| format!("a{i} = {i}\n")).collect();
+    std::fs::write(&f, serde_json::json!({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [{"cell_type": "code", "id": "x", "metadata": {}, "execution_count": null, "outputs": [], "source": lines}]}).to_string()).unwrap();
+    t.h.state_mut().open_file_for_test(&f.canonicalize().unwrap());
+    for _ in 0..4 {
+        t.h.step();
+    }
+    let caret = |t: &T| {
+        let a = t.h.state();
+        let n = a.docs[a.active].nb.as_ref().unwrap();
+        (n.cell().b.slice(n.cell().b.caret().range()).lines().count(), n.cell().view.caret_at)
+    };
+    t.shot("cell");
+    let from = caret(&t).1.unwrap().center() + egui::vec2(10.0, 0.0);
+    t.button(from, LEFT, true, NO);
+    let to = from + egui::vec2(20.0, 100.0);
+    t.event(Event::PointerMoved(to));
+    t.h.step();
+    let n = caret(&t).0;
+    t.wheel(-8.0, NO);
+    let more = caret(&t).0;
+    assert!(n >= 4 && more > n + 6, "{n} {more}");
+    t.button(to, LEFT, false, NO);
+    t.button(to, egui::PointerButton::Secondary, true, NO);
+    t.button(to, egui::PointerButton::Secondary, false, NO);
+    t.h.step();
+    t.h.step();
+    t.shot("cell-menu");
+    t.h.get_by_label_contains(crate::t("Вырезать", "Cut"));
 }

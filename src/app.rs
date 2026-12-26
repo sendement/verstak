@@ -197,6 +197,8 @@ pub struct App {
     expanded: HashSet<PathBuf>,
     /// The file last brought into view in the tree.
     treed: Option<PathBuf>,
+    /// Asked for in a menu: once the text has the focus again.
+    paste: bool,
     /// Knows the window that the system's dialogs belong to.
     pub over: rfd::FileDialog,
     dirs: HashMap<PathBuf, (Instant, Vec<Entry>)>,
@@ -241,6 +243,7 @@ impl App {
             folder: None,
             expanded: HashSet::new(),
             treed: None,
+            paste: false,
             over: rfd::FileDialog::new(),
             dirs: HashMap::new(),
             side: (!session.side_hidden).then_some(Side::Files),
@@ -789,6 +792,17 @@ impl App {
             for cmd in keys::pressed(&ctx, focus) {
                 self.run(cmd, &ctx);
             }
+            if in_text && std::mem::take(&mut self.paste) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+        }
+        // Ctrl and the wheel over the text.
+        let turned = ctx.data(|d| d.get_temp::<f32>(crate::view::font_steps())).unwrap_or(0.0);
+        if turned.abs() >= 1.0 {
+            ctx.data_mut(|d| d.insert_temp(crate::view::font_steps(), turned.fract()));
+            for _ in 0..turned.abs() as usize {
+                self.run(if turned > 0.0 { Cmd::Bigger } else { Cmd::Smaller }, &ctx);
+            }
         }
         let s = self.scheme();
         let back = egui::Frame::new().fill(c(s.back));
@@ -902,8 +916,35 @@ impl App {
         let unit = d.unit.clone();
         let cx = Cx { scheme: s, font: self.settings.font, unit: &unit, tab: self.settings.tab.clamp(1, 8).max(if unit == "\t" { 4 } else { 1 }), find: &self.find, marks: &marks, fit: false };
         let Doc { b, s, view, .. } = d;
-        view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
+        let r = view.show(ui, id, &mut Ed { b, s, unit: &unit }, &cx);
+        let lang = s.lang;
+        let at = s.lang_at(b.rope.char_to_byte(b.caret().head));
+        let known = self.assist.knows(at);
+        let chosen = crate::menu::text(&r, b, view, crate::menu::What { lang, known, file: d.path.is_some(), cell: false });
+        self.chosen(chosen, &ctx);
         self.assist_text(&ctx);
+    }
+
+    /// From the text's menu.
+    pub(crate) fn chosen(&mut self, w: Option<crate::menu::Chosen>, ctx: &egui::Context) {
+        use crate::menu::Chosen;
+        let Some(w) = w else { return };
+        self.refocus = true;
+        let path = self.docs.get(self.active).and_then(|d| d.path.clone());
+        match w {
+            Chosen::Cmd(c) => {
+                if matches!(c, Cmd::Find | Cmd::Search | Cmd::Rename | Cmd::Fixes) {
+                    self.refocus = false;
+                }
+                self.run(c, ctx);
+            }
+            Chosen::Paste => {
+                self.paste = true;
+            }
+            Chosen::Done => {}
+            Chosen::Show => _ = path.map(|p| crate::os::show(&p)),
+            Chosen::CopyPath => _ = path.map(|p| ctx.copy_text(p.to_string_lossy().into_owned())),
+        }
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
@@ -1145,8 +1186,7 @@ impl App {
         if ui.button(t("Скопировать путь", "Copy the path")).clicked() {
             ui.ctx().copy_text(path.to_string_lossy().into_owned());
         }
-        let text = if cfg!(windows) { t("Показать в проводнике", "Show in Explorer") } else if cfg!(target_os = "macos") { t("Показать в Finder", "Show in Finder") } else { t("Показать в файловом менеджере", "Show in the file manager") };
-        if ui.button(text).clicked() {
+        if ui.button(crate::os::show_name()).clicked() {
             crate::os::show(path);
         }
     }
@@ -1541,7 +1581,23 @@ fn badge(p: &egui::Painter, at: egui::Pos2, name: &str, _tree: bool, s: &Scheme)
     p.text(at, Align2::CENTER_CENTER, text, FontId::proportional(11.0), c(col));
 }
 
+/// A touchpad gives points, too few of them: more, as in zapros. (The
+/// wheel's lines stay as they are, and so does zooming.)
+fn quicken(raw: &mut egui::RawInput) {
+    for e in &mut raw.events {
+        if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers, .. } = e
+            && !modifiers.command
+        {
+            *delta *= 3.0;
+        }
+    }
+}
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        quicken(raw);
+    }
+
     /// Nothing started here is left running.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.ide = ide::Ide::default();

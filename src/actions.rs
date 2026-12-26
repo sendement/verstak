@@ -27,6 +27,8 @@ pub enum Act {
     Indent,
     Outdent,
     LineBelow,
+    Upper,
+    Lower,
 }
 
 /// One caret's change: what's replaced, with what, and the caret after it
@@ -415,6 +417,22 @@ impl Ed<'_> {
                 self.b.set_carets(v, self.b.main);
                 self.enter();
             }
+            Act::Upper | Act::Lower => {
+                // (Of a caret alone, its word; what's picked stays picked.)
+                let v: Vec<Range<usize>> = self.b.carets.iter().map(|c| if c.empty() { self.b.word_at(c.head) } else { c.range() }).collect();
+                let edits: Vec<(Range<usize>, String)> = v
+                    .into_iter()
+                    .map(|r| {
+                        let s = self.b.slice(r.clone());
+                        (r, if a == Act::Upper { s.to_uppercase() } else { s.to_lowercase() })
+                    })
+                    .collect();
+                if edits.iter().any(|(r, s)| self.b.slice(r.clone()) != *s) {
+                    let at = self.b.apply(edits, Kind::Other);
+                    self.b.carets_after(at.into_iter().map(|r| Caret { anchor: r.start, head: r.end }).collect());
+                    self.sync();
+                }
+            }
             Act::NextSame | Act::AllSame => self.same(a == Act::AllSame),
             Act::CaretUp | Act::CaretDown => {
                 let up = a == Act::CaretUp;
@@ -448,6 +466,23 @@ impl Ed<'_> {
                 self.b.set_carets(v, self.b.main);
             }
         }
+    }
+
+    /// What's picked goes (or is copied) to the place.
+    pub fn carry(&mut self, r: Range<usize>, to: usize, copy: bool) {
+        if !copy && (r.start..=r.end).contains(&to) {
+            return;
+        }
+        let text = self.b.slice(r.clone());
+        let mut edits = vec![(to..to, text)];
+        if !copy {
+            edits.push((r.clone(), String::new()));
+            edits.sort_by_key(|e| e.0.start);
+        }
+        let i = edits.iter().position(|e| !e.1.is_empty()).unwrap_or(0);
+        let at = self.b.apply(edits, Kind::Other)[i].clone();
+        self.b.carets_after(vec![Caret { anchor: at.start, head: at.end }]);
+        self.sync();
     }
 
     pub fn add(&mut self, c: Caret) {

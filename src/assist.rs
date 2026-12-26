@@ -402,6 +402,12 @@ impl Assist {
     pub fn moved(&mut self) {
         *self = Assist { facts_n: self.facts_n + 1, ..Default::default() };
     }
+    /// There's somebody to ask about the language: a server, or what we read
+    /// from the project ourselves.
+    pub fn knows(&self, l: Lang) -> bool {
+        matches!(l, Lang::Python | Lang::Html) || kinds(l).iter().any(|k| self.tools.contains_key(k))
+    }
+
     pub fn quiet(&mut self) {
         (self.popup, self.hover, self.sign, self.choices) = (None, None, None, None);
     }

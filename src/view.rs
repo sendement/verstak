@@ -40,6 +40,23 @@ pub struct View {
     pub under: Option<(usize, Rect)>,
     /// Ctrl+click: go to where the thing there is made.
     pub jump: Option<usize>,
+    /// Lines kept on top while what they begin goes on: where each is drawn.
+    stuck: Vec<(usize, Rect)>,
+    /// Pressed on what's picked: from where; it's being carried.
+    lift: Option<(Pos2, usize, bool)>,
+    /// Where it would be put.
+    drop: Option<usize>,
+    /// Lines picked by their numbers, from this one.
+    rows: Option<usize>,
+    /// The places of the word at a resting caret, or of what's picked: for
+    /// this state of the text and this place.
+    same: Option<((u64, Range<usize>), Vec<Range<usize>>)>,
+    /// Scrolled by the line numbers' side, next frame.
+    push: f32,
+    #[cfg(test)]
+    left: f32,
+    /// Done to the text in the next frame, whoever has the focus (from a menu).
+    pub todo: Vec<Event>,
     /// Colours by line, for one state of the text.
     colours: (u64, HashMap<(usize, usize), Arc<Vec<Tok>>>),
 }
@@ -47,6 +64,8 @@ pub struct View {
 struct Drag {
     from: Range<usize>,
     by: u32,
+    /// With Alt, columns: the line and the drawn column it began at.
+    column: Option<(usize, usize)>,
     /// The other carets, kept while a new one is dragged.
     keep: Vec<Caret>,
 }
@@ -95,6 +114,27 @@ fn wave(p: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32) {
         x += 2.5;
     }
     p.add(egui::Shape::line(pts, Stroke::new(1.2, color)));
+}
+
+/// Lines kept on top, at most.
+const STUCK: usize = 5;
+
+/// The wheel turned over a notebook's cell while picking in it: for the
+/// notebook.
+pub fn outer_wheel() -> Id {
+    Id::new("outer-wheel")
+}
+
+/// Ctrl and the wheel: the font's size, by steps.
+pub fn font_steps() -> Id {
+    Id::new("font-steps")
+}
+
+/// How far the text goes in a 60th of a second with the pointer held past
+/// an edge.
+fn beyond(at: f32, from: f32, to: f32) -> f32 {
+    let speed = |d: f32| (1.0 + d * 0.2).min(60.0);
+    if at < from { speed(from - at) } else if at > to { -speed(at - to) } else { 0.0 }
 }
 
 /// A line's text as drawn.
@@ -204,6 +244,10 @@ impl View {
         }
         let area = Rect::from_min_max(pos2(whole.left() + gutter, whole.top()), whole.max);
         self.size = area.size();
+        #[cfg(test)]
+        {
+            self.left = whole.left();
+        }
         ui.painter().rect_filled(whole, 6.0, c(cx.scheme.field));
 
         let focused = ui.memory(|m| m.has_focus(id));
@@ -211,7 +255,11 @@ impl View {
             ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
             self.keys(ui, ed, cx, row);
         }
+        for e in std::mem::take(&mut self.todo) {
+            self.key(ui, ed, cx, row, e);
+        }
         ed.sync();
+        self.find_same(ui, ed, focused);
         let now = ui.input(|i| i.time);
         if self.last_carets != ed.b.carets {
             self.moved = now;
@@ -226,7 +274,7 @@ impl View {
         let height = if cx.fit { ed.b.lines() as f32 * row } else { lines as f32 * row + (area.height() - row * 3.0).max(0.0) };
         let mut scroll = egui::ScrollArea::new([true, !cx.fit]).id_salt(id.with("scroll")).auto_shrink(false).scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
         if std::mem::take(&mut self.reveal) {
-            let to = self.revealed(ui, ed.b, cx, &font, cw, row);
+            let to = self.revealed(ui, ed, cx, &font, cw, row);
             if to != self.scroll {
                 scroll = scroll.scroll_offset(to);
             }
@@ -250,7 +298,20 @@ impl View {
             resp
         });
         self.scroll = out.state.offset;
+        self.keep_lines(ui, ed, cx, whole, area, row, &font, cw);
+        if !cx.fit && height > area.height() + 4.0 {
+            self.ruler(ui, ed.b, cx, area, row, height);
+        }
         self.gutter(ui, ed.b, cx, Rect::from_min_max(whole.min, pos2(area.left(), whole.bottom())), cw, row, &font);
+        self.paint_kept(ui, ed, cx, whole, area, row, &font, cw);
+        self.numbers(ui, id, ed, Rect::from_min_max(whole.min, pos2(area.left() - cw * 0.5, whole.bottom())), row);
+        if out.inner.hovered() {
+            let turn = ui.input(|i| i.zoom_delta());
+            if turn != 1.0 {
+                let all = ui.data(|d| d.get_temp::<f32>(font_steps())).unwrap_or(0.0) + turn.ln() * 8.0;
+                ui.data_mut(|d| d.insert_temp(font_steps(), all));
+            }
+        }
         ui.advance_cursor_after_rect(whole);
         out.inner
     }
@@ -314,17 +375,21 @@ impl View {
     }
 
     /// Where to scroll for the main caret to be seen.
-    fn revealed(&mut self, ui: &Ui, b: &Buffer, cx: &Cx, font: &FontId, cw: f32, row: f32) -> Vec2 {
+    fn revealed(&mut self, ui: &Ui, ed: &Ed, cx: &Cx, font: &FontId, cw: f32, row: f32) -> Vec2 {
+        let b = &*ed.b;
         let p = b.caret().head;
         let l = b.line_of(p);
         let y = l as f32 * row;
         let mut to = self.scroll;
         let (h, w) = (self.size.y, self.size.x);
         let margin = row * 2.0;
-        if self.center && (y < to.y + margin || y + row > to.y + h - margin) {
+        // (Not under the lines that will be on top.)
+        let kept = if cx.fit { 0 } else { ed.s.scopes(b.rope.char_to_byte(b.line_indent(l))).iter().filter(|s| s.0 < l).count().min(self.most(row)) };
+        let above = margin.max(kept as f32 * row);
+        if self.center && (y < to.y + above || y + row > to.y + h - margin) {
             to.y = y - h / 2.0;
-        } else if y - margin < to.y {
-            to.y = y - margin;
+        } else if y - above < to.y {
+            to.y = y - above;
         } else if y + row + margin > to.y + h {
             to.y = y + row + margin - h;
         }
@@ -369,16 +434,47 @@ impl View {
             }
         }
         let mut guide = 0;
-        for l in first..last {
+        let lines: Vec<Line> = (first..last).map(|l| self.line(ui, ed, cx, l, view.x_range(), font, cw)).collect();
+        // Under the text, over the line's own shade: what's picked, one shape
+        // for a pick, its corners rounded outside and in.
+        let under = p.add(egui::Shape::Noop);
+        let mut back = Vec::new();
+        let mut picks = Vec::new();
+        for k in b.carets.iter().filter(|k| !k.empty()) {
+            let r = k.range();
+            let (a, z) = (b.line_of(r.start), b.line_of(r.end));
+            if z < first || a >= last {
+                continue;
+            }
+            let mut rows: Vec<Rect> = Vec::new();
+            for l in a.max(first)..=z.min(last - 1) {
+                let line = &lines[l - first];
+                let (start, end) = (line.start, b.line_end(l));
+                let (x0, x1) = (line.x(r.start.max(start) - start, cw), line.x(r.end.min(end) - start, cw) + if r.end > end { row / 2.0 } else { 0.0 });
+                if x1 - x0 >= 0.5 {
+                    let y = rect.top() + l as f32 * row;
+                    rows.push(Rect::from_min_max(pos2(rect.left() + x0, y), pos2(rect.left() + x1, y + row)));
+                }
+            }
+            // (Going on out of sight: not rounded at the edge.)
+            if a < first && let Some(r) = rows.first().copied() {
+                rows.insert(0, r.translate(vec2(0.0, -row)));
+            }
+            if z >= last && let Some(r) = rows.last().copied() {
+                rows.push(r.translate(vec2(0.0, row)));
+            }
+            picks.push(egui::Shape::mesh(crate::look::rounded_rows(&rows, (cx.font * 0.32).clamp(2.0, 6.0), c(s.select))));
+        }
+        let same = mix(field, c(s.text), if s.dark { 0.17 } else { 0.13 });
+        for (l, line) in (first..last).zip(lines) {
             let y = rect.top() + l as f32 * row;
-            let line = self.line(ui, ed, cx, l, view.x_range(), font, cw);
             let b = &*ed.b;
             let (start, end) = (line.start, b.line_end(l));
             let len = end - start;
             self.width = self.width.max(if line.long { len as f32 * cw } else { line.galley.size().x } + cw * 6.0);
             let band = |a: f32, z: f32| Rect::from_min_max(pos2(rect.left() + a, y), pos2(rect.left() + z, y + row));
             if l == main_line && focused && main.empty() {
-                p.rect_filled(Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + row)), 0.0, mix(field, c(s.text), 0.045));
+                back.push(egui::Shape::rect_filled(Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), y + row)), 0.0, mix(field, c(s.text), 0.045)));
             }
             // Indentation's thin lines (an empty line has the last one's).
             if b.line_indent(l) < end {
@@ -389,18 +485,15 @@ impl View {
                 let x = rect.left() + g as f32 * cw + 0.5;
                 p.line_segment([pos2(x, y), pos2(x, y + row)], Stroke::new(1.0, mix(field, c(s.text), 0.10)));
             }
+            if let Some((_, places)) = &self.same {
+                let i = places.partition_point(|f| f.end <= start);
+                for f in places[i..].iter().take_while(|f| f.start < end) {
+                    back.push(egui::Shape::rect_filled(band(line.x(f.start.max(start) - start, cw), line.x(f.end.min(end) - start, cw)), 3.0, same));
+                }
+            }
             let i = cx.find.found.partition_point(|f| f.end <= start);
             for f in cx.find.found[i..].iter().take_while(|f| f.start < end) {
-                p.rect_filled(band(line.x(f.start.max(start) - start, cw), line.x(f.end.min(end) - start, cw)), 2.0, found);
-            }
-            let i = b.carets.partition_point(|k| k.range().end < start);
-            for k in b.carets[i..].iter().take_while(|k| k.range().start <= end) {
-                let r = k.range();
-                if !r.is_empty() && r.end > start {
-                    let (a, z) = (r.start.max(start), r.end.min(end));
-                    let tail = if r.end > end { cw * 0.6 } else { 0.0 };
-                    p.rect_filled(band(line.x(a - start, cw), line.x(z - start, cw) + tail), 2.0, c(s.select));
-                }
+                back.push(egui::Shape::rect_filled(band(line.x(f.start.max(start) - start, cw), line.x(f.end.min(end) - start, cw)), 2.0, found));
             }
             for at in pair.into_iter().flatten().filter(|a| (start..end).contains(a)) {
                 p.rect_stroke(band(line.x(at - start, cw), line.x(at + 1 - start, cw)), 2.0, Stroke::new(1.0, mix(field, c(s.text), 0.5)), egui::StrokeKind::Inside);
@@ -439,6 +532,18 @@ impl View {
                     }
                     ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: area, cursor_rect: r, should_interrupt_composition: false }));
                 }
+            }
+        }
+        back.extend(picks);
+        p.set(under, egui::Shape::Vec(back));
+        // Carried text: where it would go.
+        if let Some(at) = self.drop {
+            let l = ed.b.line_of(at);
+            if (first..last).contains(&l) {
+                let line = self.line(ui, ed, cx, l, view.x_range(), font, cw);
+                let x = rect.left() + line.x(at - line.start, cw);
+                let y = rect.top() + l as f32 * row;
+                p.rect_filled(Rect::from_min_max(pos2(x - 1.0, y), pos2(x + 1.0, y + row)), 0.0, c(s.text));
             }
         }
         if focused {
@@ -488,20 +593,217 @@ impl View {
         }
     }
 
+    #[cfg(test)]
+    pub fn kept(&self) -> Vec<usize> {
+        self.stuck.iter().map(|x| x.0).collect()
+    }
+    #[cfg(test)]
+    pub fn kept_at(&self, k: usize) -> Pos2 {
+        self.stuck[k].1.center()
+    }
+    #[cfg(test)]
+    pub fn numbers_x(&self) -> f32 {
+        self.left + 8.0
+    }
+    #[cfg(test)]
+    pub fn same_count(&self) -> usize {
+        self.same.as_ref().map_or(0, |x| x.1.len())
+    }
+
+    /// How many lines may stay on top.
+    fn most(&self, row: f32) -> usize {
+        ((self.size.y / row / 4.0) as usize).min(STUCK)
+    }
+
+    /// The first lines of what the top line is in: which, and where.
+    #[allow(clippy::too_many_arguments)]
+    fn keep_lines(&mut self, ui: &Ui, ed: &Ed, cx: &Cx, whole: Rect, area: Rect, row: f32, _font: &FontId, _cw: f32) {
+        self.stuck.clear();
+        if cx.fit {
+            return;
+        }
+        let _ = ui;
+        let top = self.scroll.y;
+        let mut last: Option<(usize, usize)> = None;
+        while self.stuck.len() < self.most(row) {
+            let y = self.stuck.len() as f32 * row;
+            let l = ((top + y + 0.5) / row) as usize;
+            if l >= ed.b.lines() {
+                break;
+            }
+            let at = ed.b.rope.char_to_byte(ed.b.line_indent(l));
+            let next = ed.s.scopes(at).into_iter().find(|s| last.is_none_or(|p| s.0 > p.0 && s.0 <= p.1) && (s.0 as f32) * row < top + y - 0.5 && (s.1 + 1) as f32 * row > top + y + 1.0);
+            let Some(n) = next else { break };
+            // (Pushed out by what comes after it.)
+            let up = ((n.1 + 1) as f32 * row - top - (y + row)).min(0.0);
+            let y = area.top() + y + up;
+            self.stuck.push((n.0, Rect::from_min_max(pos2(whole.left(), y), pos2(area.right(), y + row))));
+            last = Some(n);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_kept(&mut self, ui: &Ui, ed: &Ed, cx: &Cx, whole: Rect, area: Rect, row: f32, font: &FontId, cw: f32) {
+        let Some(bottom) = self.stuck.last().map(|x| x.1.bottom()) else { return };
+        let s = cx.scheme;
+        let p = ui.painter().with_clip_rect(whole.intersect(ui.clip_rect()));
+        let text_y = (row - ui.fonts_mut(|f| f.row_height(font))) / 2.0;
+        let over = ui.input(|i| i.pointer.hover_pos());
+        for i in 0..4 {
+            p.hline(whole.x_range(), bottom + 1.0 + i as f32, Stroke::new(1.0, Color32::from_black_alpha(if s.dark { 70 } else { 28 } / (i + 1) as u8)));
+        }
+        // (The innermost first: one pushed out goes under those over it.)
+        for (l, r) in self.stuck.clone().into_iter().rev() {
+            let hot = over.is_some_and(|q| r.contains(q));
+            p.rect_filled(r, 0.0, mix(c(s.field), c(s.text), if hot { 0.13 } else { 0.07 }));
+            let line = self.line(ui, ed, cx, l, egui::Rangef::new(self.scroll.x, self.scroll.x + area.width()), font, cw);
+            let inner = p.with_clip_rect(Rect::from_min_max(pos2(area.left(), r.top()), r.max).intersect(p.clip_rect()));
+            inner.galley(pos2(area.left() - self.scroll.x + line.skip as f32 * cw, r.top() + text_y), line.galley, c(s.text));
+            p.text(pos2(area.left() - cw * 1.5, r.center().y), Align2::RIGHT_CENTER, l + 1, FontId::new(font.size * 0.9, font.family.clone()), mix(c(s.field), c(s.weak), 0.6));
+        }
+        p.hline(whole.x_range(), bottom, Stroke::new(1.0, mix(c(s.field), c(s.text), 0.18)));
+    }
+
+    /// By the scroll bar: where the found, the same words and the problems
+    /// are, all over the text.
+    fn ruler(&self, ui: &Ui, b: &Buffer, cx: &Cx, area: Rect, row: f32, height: f32) {
+        let s = cx.scheme;
+        let same = self.same.iter().flat_map(|x| &x.1).map(|r| (r.start, mix(c(s.field), c(s.text), 0.5), 5.0));
+        let found = cx.find.found.iter().map(|r| (r.start, c(s.accent), 5.0));
+        let marks = cx.marks.iter().map(|m| (m.r.start, m.level.colour(), 7.0));
+        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        let mut last = None;
+        for (at, color, wide) in same.take(3000).chain(found.take(3000)).chain(marks.take(3000)) {
+            let y = area.top() + 2.0 + (b.line_of(at) as f32 + 0.5) * row / height * (area.height() - 4.0);
+            if last == Some((y as i32, color)) {
+                continue;
+            }
+            last = Some((y as i32, color));
+            p.rect_filled(Rect::from_min_max(pos2(area.right() - 1.0 - wide, y - 1.0), pos2(area.right() - 1.0, y + 1.0)), 1.0, color);
+        }
+    }
+
+    /// The line numbers pick lines.
+    fn numbers(&mut self, ui: &Ui, id: Id, ed: &mut Ed, rect: Rect, row: f32) {
+        let r = ui.interact(rect, id.with("numbers"), Sense::click_and_drag());
+        let (pos, pressed, shift) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.modifiers.shift));
+        let Some(pos) = pos else { return };
+        if pressed && r.is_pointer_button_down_on() {
+            ui.memory_mut(|m| m.request_focus(id));
+            if let Some((l, _)) = self.stuck.iter().find(|x| x.1.contains(pos)) {
+                ed.b.set_caret(Caret::at(ed.b.line_indent(*l)));
+                self.reveal = true;
+                return;
+            }
+        } else if self.rows.is_none() || !r.dragged_by(egui::PointerButton::Primary) {
+            self.rows = None;
+            return;
+        }
+        let y = pos.y.clamp(rect.top(), rect.bottom() - 1.0);
+        let l = (((y - rect.top() + self.scroll.y) / row) as usize).min(ed.b.lines() - 1);
+        let from = *self.rows.get_or_insert(if shift { ed.b.line_of(ed.b.caret().anchor) } else { l });
+        let (a, z) = (ed.b.line_start(from.min(l)), ed.b.line_start(from.max(l) + 1));
+        ed.b.set_caret(if l < from { Caret { anchor: z, head: a } } else { Caret { anchor: a, head: z } });
+        ed.b.break_undo();
+        self.goal.clear();
+        let d = beyond(pos.y, rect.top(), rect.bottom()) + ui.input(|i| i.smooth_scroll_delta().y);
+        if d != 0.0 {
+            // (Its next frame scrolls it: the text's area is done with this one.)
+            self.push += d;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The word a caret rests on, or what's picked: its other places.
+    fn find_same(&mut self, ui: &Ui, ed: &Ed, focused: bool) {
+        const REST: f64 = 0.35;
+        let b = &*ed.b;
+        let k = b.caret();
+        let now = ui.input(|i| i.time);
+        if self.last_carets != b.carets || !focused || b.carets.len() > 1 || b.rope.len_bytes() > 2_000_000 {
+            self.same = None;
+            return;
+        }
+        let r = if k.empty() { b.word_at(k.head) } else { k.range() };
+        let key = (b.rev, r.clone());
+        if self.same.as_ref().is_some_and(|x| x.0 == key) {
+            return;
+        }
+        self.same = None;
+        if r.is_empty() || r.len() > 200 || self.drag.is_some() {
+            return;
+        }
+        if k.empty() && now - self.moved < REST {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(REST - (now - self.moved) + 0.01));
+            return;
+        }
+        let what = b.slice(r.clone());
+        let named = what.chars().all(|ch| Buffer::class(ch) == 2);
+        let bytes = b.rope.char_to_byte(r.start)..b.rope.char_to_byte(r.end);
+        // (A keyword's everywhere; what's picked is asked for.)
+        if what.contains('\n') || what.trim().is_empty() || (k.empty() && (!named || what.starts_with(|c: char| c.is_ascii_digit()) || ed.s.colours(&b.rope, bytes).first() == Some(&Tok::Keyword))) {
+            self.same = Some((key, Vec::new()));
+            return;
+        }
+        let text = b.rope.to_string();
+        let whole = named && b.word_at(r.start) == r;
+        let word = |ch: Option<char>| ch.is_some_and(|c| Buffer::class(c) == 2);
+        let mut v: Vec<Range<usize>> = Vec::new();
+        for (at, _) in text.match_indices(&what) {
+            if whole && (word(text[..at].chars().next_back()) || word(text[at + what.len()..].chars().next())) {
+                continue;
+            }
+            let at = b.rope.byte_to_char(at);
+            v.push(at..at + r.len());
+        }
+        if v.len() < 2 {
+            v.clear();
+        }
+        self.same = Some((key, v));
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn mouse(&mut self, ui: &Ui, resp: &egui::Response, ed: &mut Ed, cx: &Cx, rect: Rect, view: Rect, font: &FontId, cw: f32, row: f32) {
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        let push = std::mem::take(&mut self.push);
+        if push != 0.0 {
+            self.turn(ui, vec2(0.0, push), cx.fit);
         }
-        let (pos, pressed, m, now, still) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.modifiers, i.time, i.pointer.time_since_last_movement()));
+        let (pos, pressed, right, m, now, still) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.secondary_pressed(), i.modifiers, i.time, i.pointer.time_since_last_movement()));
         self.under = None;
+        self.drop = None;
         let Some(pos) = pos else { return };
+        // On a line kept on top: to it.
+        let kept = self.stuck.iter().find(|x| x.1.contains(pos)).map(|x| x.0);
+        if let Some(l) = kept.filter(|_| self.drag.is_none() && self.lift.is_none()) {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if pressed && resp.is_pointer_button_down_on() {
+                resp.request_focus();
+                ed.b.set_caret(Caret::at(ed.b.line_indent(l)));
+                self.goal.clear();
+                self.reveal = true;
+            }
+            return;
+        }
+        if resp.hovered() {
+            let on = self.lift.is_some_and(|l| l.2);
+            ui.ctx().set_cursor_icon(if on { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Text });
+        }
+        // What's in sight, less the lines kept on top.
+        let mut seen = ui.clip_rect();
+        if let Some((_, r)) = self.stuck.last() {
+            seen.min.y = seen.min.y.max(r.bottom());
+        }
+        let near = pos2(pos.x, if self.drag.is_some() || self.lift.is_some() { pos.y.clamp(seen.top(), (seen.bottom() - 1.0).max(seen.top())) } else { pos.y });
         let place = |me: &mut Self, ed: &Ed| {
-            let l = (((pos.y - rect.top()) / row).floor().max(0.0) as usize).min(ed.b.lines() - 1);
+            let l = (((near.y - rect.top()) / row).floor().max(0.0) as usize).min(ed.b.lines() - 1);
             let line = me.line(ui, ed, cx, l, view.x_range(), font, cw);
-            line.start + line.col(pos.x - rect.left(), cw, ed.b.line_end(l) - line.start)
+            line.start + line.col(near.x - rect.left(), cw, ed.b.line_end(l) - line.start)
         };
-        if resp.hovered() && m.command && !m.shift && !m.alt {
+        // (Drawn columns: also past a line's end.)
+        let column = |ed: &Ed| ((((near.y - rect.top()) / row).floor().max(0.0) as usize).min(ed.b.lines() - 1), ((near.x - rect.left()) / cw).round().max(0.0) as usize);
+        if resp.hovered() && m.command && !m.shift && !m.alt && self.lift.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         const REST: f32 = 0.35;
@@ -521,7 +823,15 @@ impl View {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(REST - still + 0.01));
             }
         }
-        if pressed && resp.is_pointer_button_down_on() && m.command && !m.shift && !m.alt {
+        if right && resp.hovered() {
+            // For the menu: the caret comes here, unless it's on what's picked.
+            resp.request_focus();
+            let p = place(self, ed);
+            if !ed.b.carets.iter().any(|k| !k.empty() && (k.range().start..=k.range().end).contains(&p)) {
+                ed.b.set_caret(Caret::at(p));
+                self.goal.clear();
+            }
+        } else if pressed && resp.is_pointer_button_down_on() && m.command && !m.shift && !m.alt {
             resp.request_focus();
             let p = place(self, ed);
             ed.b.set_caret(Caret::at(p));
@@ -534,10 +844,16 @@ impl View {
             let p = place(self, ed);
             let from = Self::unit_at(ed.b, p, n);
             let keep = if m.alt { ed.b.carets.clone() } else { Vec::new() };
-            if m.shift && n == 1 {
+            let column = (m.alt && n == 1).then(|| column(ed));
+            let picked = ed.b.caret().range();
+            if n == 1 && !m.any() && ed.b.carets.len() == 1 && picked.start < p && p < picked.end {
+                // (On what's picked: it may be carried away.)
+                self.lift = Some((pos, p, false));
+            } else if m.shift && n == 1 {
                 let a = ed.b.caret().anchor;
+                let l = ed.b.line_of(a);
                 ed.b.set_caret(Caret { anchor: a, head: p });
-                self.drag = Some(Drag { from: a..a, by: 1, keep });
+                self.drag = Some(Drag { from: a..a, by: 1, column: column.map(|_| (l, drawn_col(ed.b, l, a, cx.tab))), keep });
             } else if m.alt && n == 1 && ed.b.carets.len() > 1 && ed.b.carets.contains(&Caret::at(p)) {
                 // (Alt with a click on a caret takes it away.)
                 let v: Vec<Caret> = ed.b.carets.iter().copied().filter(|c| *c != Caret::at(p)).collect();
@@ -546,29 +862,97 @@ impl View {
                 let mut v = keep.clone();
                 v.push(Caret { anchor: from.start, head: from.end });
                 ed.b.set_carets(v, keep.len());
-                self.drag = Some(Drag { from, by: n, keep });
+                self.drag = Some(Drag { from, by: n, column, keep });
             }
             ed.b.break_undo();
             self.goal.clear();
+        } else if let Some((from, p, on)) = self.lift {
+            let on = on || from.distance(pos) > 5.0;
+            self.lift = Some((from, p, on));
+            if on {
+                self.drop = Some(place(self, ed));
+                self.follow(ui, pos, seen, cx.fit);
+            }
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                (self.lift, self.drop) = (None, None);
+            } else if !ui.input(|i| i.pointer.primary_down()) {
+                self.lift = None;
+                match self.drop.take() {
+                    // (Just a click: the caret.)
+                    None => ed.b.set_caret(Caret::at(p)),
+                    // (By the numbers too: a line's start is easier to hit so.)
+                    Some(to) if ui.clip_rect().expand2(vec2(60.0, 6.0)).contains(pos) => ed.carry(ed.b.caret().range(), to, m.command || m.mac_cmd),
+                    Some(_) => {}
+                }
+            }
         } else if resp.dragged_by(egui::PointerButton::Primary)
-            && ui.input(|i| i.pointer.is_decidedly_dragging())
+            && (ui.input(|i| i.pointer.is_decidedly_dragging()) || self.drag.as_ref().is_some_and(|d| d.by > 1))
             && let Some(d) = self.drag.take()
         {
-            let p = place(self, ed);
-            let to = Self::unit_at(ed.b, p, d.by);
-            let k = if p < d.from.start { Caret { anchor: d.from.end, head: to.start } } else { Caret { anchor: d.from.start, head: to.end.max(d.from.end) } };
-            let mut v = d.keep.clone();
-            v.push(k);
-            ed.b.set_carets(v, d.keep.len());
-            if !ui.clip_rect().contains(pos) {
-                self.reveal = true;
-                ui.ctx().request_repaint();
+            if let Some(from) = d.column {
+                self.pick_column(ed.b, from, column(ed), cx.tab);
+            } else {
+                let p = place(self, ed);
+                let to = Self::unit_at(ed.b, p, d.by);
+                let k = if p < d.from.start { Caret { anchor: d.from.end, head: to.start } } else { Caret { anchor: d.from.start, head: to.end.max(d.from.end) } };
+                let mut v = d.keep.clone();
+                v.push(k);
+                ed.b.set_carets(v, d.keep.len());
             }
+            self.follow(ui, pos, seen, cx.fit);
             self.drag = Some(d);
         }
-        if resp.drag_stopped() {
+        if (self.drag.is_some() || self.lift.is_some()) && resp.is_pointer_button_down_on() {
+            // (Scroll areas leave the wheel alone while a button's held.)
+            let d = ui.input(|i| i.smooth_scroll_delta());
+            if d != Vec2::ZERO {
+                self.turn(ui, d, cx.fit);
+            }
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
             self.drag = None;
         }
+    }
+
+    /// Scrolls the text (a cell: what it's in, up and down).
+    fn turn(&self, ui: &Ui, d: Vec2, fit: bool) {
+        let up = if fit { 0.0 } else { d.y };
+        ui.scroll_with_delta_animation(vec2(d.x, up), egui::style::ScrollAnimation::none());
+        if fit && d.y != 0.0 {
+            let all = ui.data(|m| m.get_temp::<f32>(outer_wheel())).unwrap_or(0.0) + d.y;
+            ui.data_mut(|m| m.insert_temp(outer_wheel(), all));
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// The pointer held past the edge: the text comes, the farther the faster.
+    fn follow(&self, ui: &Ui, pos: Pos2, seen: Rect, fit: bool) {
+        let dt = ui.input(|i| i.stable_dt).min(0.05);
+        let d = vec2(beyond(pos.x, seen.left(), seen.right()), beyond(pos.y, seen.top(), seen.bottom()));
+        if d != Vec2::ZERO {
+            self.turn(ui, d * dt * 60.0, fit);
+        }
+    }
+
+    /// The same columns of every line between; lines that end before them
+    /// are left out.
+    fn pick_column(&mut self, b: &mut Buffer, from: (usize, usize), to: (usize, usize), tab: usize) {
+        let (c0, c1) = (from.1.min(to.1), from.1.max(to.1));
+        let mut v = Vec::new();
+        for l in from.0.min(to.0)..=from.0.max(to.0) {
+            let long = drawn_col(b, l, b.line_end(l), tab);
+            if long >= c0 && (long > c0 || c0 == c1) {
+                let (a, z) = (at_col(b, l, from.1, tab), at_col(b, l, to.1, tab));
+                v.push(Caret { anchor: a, head: z });
+            }
+        }
+        if v.is_empty() {
+            v.push(Caret::at(b.line_end(to.0)));
+        }
+        let main = if to.0 < from.0 { 0 } else { v.len() - 1 };
+        b.set_carets(v, main);
+        b.break_undo();
+        self.goal.clear();
     }
 
     /// The place itself, its word, its line.
@@ -586,6 +970,12 @@ impl View {
     fn keys(&mut self, ui: &Ui, ed: &mut Ed, cx: &Cx, row: f32) {
         let events = ui.input(|i| i.filtered_events(&EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         for e in events {
+            self.key(ui, ed, cx, row, e);
+        }
+    }
+
+    fn key(&mut self, ui: &Ui, ed: &mut Ed, cx: &Cx, row: f32, e: Event) {
+        {
             let mut keep_goal = false;
             match e {
                 Event::Text(t) => ed.typed(&t),
@@ -661,12 +1051,12 @@ impl View {
                         Key::ArrowUp | Key::ArrowDown if m.command && !m.alt && !shift => {
                             // Scrolls, the carets stay.
                             ui.scroll_with_delta(vec2(0.0, if key == Key::ArrowUp { row } else { -row }));
-                            continue;
+                            return;
                         }
-                        _ => continue,
+                        _ => return,
                     }
                 }
-                _ => continue,
+                _ => return,
             }
             if !keep_goal {
                 self.goal.clear();
